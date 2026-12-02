@@ -14,12 +14,12 @@ mkDerivation {
     shared-memory stm template-haskell text unix xml
   ];
   executableHaskellDepends = [
-    base bytestring containers directory filepath network process
-    random relude stm text unix
+    base bytestring directory filepath process random relude stm text
+    unix
   ];
   testHaskellDepends = [
     base binary bytestring containers directory network random relude
-    stm tasty tasty-hunit tasty-quickcheck template-haskell unix
+    stm tasty tasty-hunit tasty-quickcheck unix
   ];
   doHaddock = false;
   homepage = "https://github.com/saygo-png/sayland";

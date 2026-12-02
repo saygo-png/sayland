@@ -148,9 +148,6 @@ executable demo-basic-compositor
   hs-source-dirs: demos
   main-is: BasicCompositor.hs
   build-depends:
-    containers,
-    directory,
-    network,
     relude,
     sayland,
 
@@ -207,5 +204,4 @@ test-suite sayland-tests
     tasty,
     tasty-hunit,
     tasty-quickcheck,
-    template-haskell,
     unix,
