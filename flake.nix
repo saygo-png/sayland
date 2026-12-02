@@ -48,8 +48,9 @@
         src = ./.;
         hooks.custom-treefmt = {
           enable = true;
-          entry = "treefmt";
+          entry = "${self.formatter.${system}}/bin/treefmt";
           excludes = ["cabal.nix"];
+          require_serial = true;
           package = self.formatter.${system};
         };
       };
