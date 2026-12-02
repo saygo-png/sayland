@@ -43,6 +43,10 @@
     });
 
     checks = eachSystem (system: pkgs: {
+      sayland = pkgs.callPackage ./package.nix {
+        niceHaskell = niceHaskell.outputs.niceHaskell.${system};
+        doCheck = true;
+      };
       pre-commit-check = git-hooks.lib.${system}.run {
         package = pkgs.prek;
         src = ./.;
