@@ -30,7 +30,6 @@ import Sayland.Internal.Codegen.Spec qualified as Spec
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Wire
-import Text.Show qualified
 
 -- | Interfaces created by a @new_id@ argument somewhere in this protocol.
 createdInterfaces :: Spec.Protocol -> [String]
@@ -149,7 +148,7 @@ deriveGlobal :: Name -> Q [Dec]
 deriveGlobal ty = do
   (_cn, fields) <- soleRecordCon ty
   case fields of
-    [("wlid", _)] -> pure [InstanceD Nothing [] (AppT (ConT ''Global) (ConT ty)) []]
+    [("wlid", _)] -> [d|instance Global $(conT ty)|]
     fs
       | "wlid" `notElem` fmap fst fs ->
           fail $ "sayland: " <> nameBase ty <> " has no `wlid` field"
@@ -189,133 +188,84 @@ deriveGlobal ty = do
         RecC cn fields -> pure (cn, [(fieldBase f, t) | (f, _, t) <- fields])
         _ -> fail $ "sayland: " <> nameBase typ <> " is not a record"
 
--- | Defines an enum-like along with a function to look up the value of each element.
--- example output:
--- data Enum_[interface]_[name] = A | B | C | D ... deriving (Eq, Ord)
--- enumName' A = 1 ...
+-- | Defines an enum with its codec and `Show` instance, and for @error@ enums an `ErrorCode` instance.
 --
--- if the enum is a bitfield, instead generates the following:
--- data Enum_[interface]_[name] = Enum_[interface]_[name] {[name]_[entry] :: Bool, [name]_[entry2] :: Bool, ...} deriving (Eq, Ord, Generic)
+-- > data Enum_wl_shm_format = Enum_wl_shm_format_argb8888 | ... deriving (Eq, Ord)
+-- > putEnum_wl_shm_format = putWlUInt . \case Enum_wl_shm_format_argb8888 -> 0; ...
+--
+-- A bitfield is instead a record of flags:
+--
+-- > data Enum_wl_seat_capability = Enum_wl_seat_capability {capability_pointer :: Bool, ...} deriving (Eq, Ord, Generic)
 mkEnum :: String -> Spec.WlEnum -> Q [Dec]
 mkEnum interfaceName enum = do
-  bool
-    ( do
-        forM_ enum.entries $ \e -> docDecl (mkName $ enumName'' <> e.name) (elemDoc e.description e.summary)
-        docDecl (mkName enumName') enumDoc
-        docCodec
-        codec <- enumCodec
-        pure
-          $ [DataD [] (mkName enumName') [] Nothing constructors [DerivClause (Just StockStrategy) [ConT ''Eq, ConT ''Ord]]]
-          <> codec
-          <> [ InstanceD
-                 Nothing
-                 []
-                 (AppT (ConT ''Show) $ ConT $ mkName enumName')
-                 [FunD 'Text.Show.showsPrec show_clauses]
-             ]
-          <> errorInstance
-    )
-    ( do
-        docDecl (mkName enumName') enumDoc
-        docCodec
-        codec <- bitfieldCodec
-        pure
-          $ [DataD [] (mkName enumName') [] Nothing bitfieldConstructor [DerivClause (Just StockStrategy) [ConT ''Eq, ConT ''Ord, ConT ''Generic]]]
-          <> codec
-          <> [ InstanceD
-                 Nothing
-                 []
-                 (AppT (ConT ''Show) $ ConT $ mkName enumName')
-                 [FunD 'Text.Show.showsPrec bitfield_show_clauses]
-             ]
-    )
-    enum.bitfield
+  docDecl typeName . Just . fromMaybe ("The @" <> enum.name <> "@ enum of @" <> interfaceName <> "@.") $ elemDoc enum.description Nothing
+  docDecl putName . Just $ "Put a t'" <> nameBase typeName <> "'."
+  docDecl getName . Just $ "Get a t'" <> nameBase typeName <> "'."
+  if enum.bitfield then bitfield else plain
   where
-    enumName = enum.name
-    -- Many enums, like most @error@ enums, have no description in the XML.
-    enumDoc = Just . fromMaybe ("The @" <> enumName <> "@ enum of @" <> interfaceName <> "@.") $ elemDoc enum.description Nothing
-    enumKV = [(e.name, e.value) | e <- enum.entries]
-    enumKeys = fmap fst enumKV
+    typeName = mkName $ "Enum_" <> interfaceName <> "_" <> enum.name
+    putName = mkName $ "put" <> nameBase typeName
+    getName = mkName $ "get" <> nameBase typeName
+    ty = conT typeName
+    entries = [(e.name, e.value) | e <- enum.entries]
+    entryCon k = mkName $ nameBase typeName <> "_" <> k
 
-    enumName' = "Enum_" <> interfaceName <> "_" <> enumName
-    enumName'' = enumName' <> "_"
-    constructors = (`NormalC` []) . mkName . (enumName'' <>) <$> fmap fst enumKV
-
-    putName = mkName $ "put" <> enumName'
-    getName = mkName $ "get" <> enumName'
-    enumT = conT $ mkName enumName'
-    docCodec = do
-      docDecl putName . Just $ "Put a t'" <> enumName' <> "'."
-      docDecl getName . Just $ "Get a t'" <> enumName' <> "'."
-    codecSigs =
-      [ sigD putName [t|$enumT -> WirePut ()|]
-      , sigD getName [t|WireGet (Either MessageError $enumT)|]
-      ]
-
-    -- putEnum_[interface]_[name] A = putWlUInt 1
-    -- getEnum_[interface]_[name] = (\case Left short -> ...; Right 1 -> Right A; Right unknown -> ...) <$> getWlUInt
-    enumCodec = do
-      short <- newName "short"
+    plain = do
+      forM_ enum.entries $ \e -> docDecl (entryCon e.name) (elemDoc e.description e.summary)
       unknown <- newName "unknown"
-      let entryCon k = mkName $ enumName'' <> k
-          matches =
-            [match (conP 'Left [varP short]) (normalB [|Left (BodyTooShort $(varE short))|]) []]
-              <> [match (conP 'Right [litP $ integerL v]) (normalB [|Right $(conE $ entryCon k)|]) [] | (k, v) <- enumKV]
-              <> [match (conP 'Right [conP 'WlUInt [varP unknown]]) (normalB [|Left (UnknownEnumValue $(varE unknown))|]) []]
-      sequence
-        $ codecSigs
-        <> [ funD putName [clause [conP (entryCon k) []] (normalB [|putWlUInt $(litE $ integerL v)|]) [] | (k, v) <- enumKV]
-           , valD (varP getName) (normalB [|$(lamCaseE matches) <$> getWlUInt|]) []
-           ]
-
-    show_clauses =
-      [ Clause
-          [WildP, ConP (mkName $ enumName'' <> k) [] []]
-          (NormalB $ AppE (VarE 'Text.Show.showString) (LitE (StringL k)))
-          []
-      | (k, _) <- enumKV
-      ]
-
-    errorInstance =
-      [ InstanceD
-          Nothing
-          []
-          (AppT (ConT ''ErrorCode) (ConT $ mkName enumName'))
-          [ FunD
-              'errorCode
-              [ Clause [ConP (mkName $ enumName'' <> k) [] []] (NormalB $ LitE $ IntegerL v) []
-              | (k, v) <- enumKV
-              ]
+      let toValue = lamCaseE [match (conP (entryCon k) []) (normalB . litE $ integerL v) [] | (k, v) <- entries]
+          fromValue =
+            lamCaseE
+              $ [match (litP $ integerL v) (normalB [|Right $(conE $ entryCon k)|]) [] | (k, v) <- entries]
+              <> [match (conP 'WlUInt [varP unknown]) (normalB [|Left (UnknownEnumValue $(varE unknown))|]) []]
+          toString = lamCaseE [match (conP (entryCon k) []) (normalB $ stringE k) [] | (k, _) <- entries]
+      decs <-
+        sequence
+          [ dataD (cxt []) typeName [] Nothing [normalC (entryCon k) [] | (k, _) <- entries] [derivClause (Just StockStrategy) [[t|Eq|], [t|Ord|]]]
+          , sigD putName [t|$ty -> WirePut ()|]
+          , valD (varP putName) (normalB [|putWlUInt . $toValue|]) []
+          , sigD getName [t|WireGet (Either MessageError $ty)|]
+          , valD (varP getName) (normalB [|either (Left . BodyTooShort) $fromValue <$> getWlUInt|]) []
           ]
-      | enumName == "error"
-      ]
+      instances <-
+        [d|
+          instance Show $ty where
+            showsPrec _ = showString . $toString
+          |]
+      errorInstance <-
+        if enum.name /= "error"
+          then pure []
+          else
+            [d|
+              instance ErrorCode $ty where
+                errorCode = $toValue
+              |]
+      pure $ decs <> instances <> errorInstance
 
-    bitfieldConstructor = [RecC (mkName enumName') [(mkName $ enumName <> "_" <> name, Bang NoSourceUnpackedness NoSourceStrictness, ConT ''Bool) | name <- enumKeys]]
-
-    -- putEnum_[interface]_[name] (Enum_[interface]_[name] a b) = putWlUInt (sum [bool 0 1 a, bool 0 2 b])
-    -- getEnum_[interface]_[name] = bimap BodyTooShort (\(WlUInt byte) -> Enum_[interface]_[name] (testBit byte 0) (testBit byte 1)) <$> getWlUInt
-    bitfieldCodec = do
-      fields <- traverse (newName . ("field_" <>)) enumKeys
+    bitfield = do
+      fields <- traverse (newName . ("field_" <>) . fst) entries
       byte <- newName "byte"
-      let flags = listE [[|bool 0 $(litE $ integerL v) $(varE f)|] | (f, (_, v)) <- zip fields enumKV]
-          bits = [if v == 0 then [|True|] else [|testBit $(varE byte) $(litE . integerL . round $ logBase (2 :: Float) (fromIntegral v))|] | (_, v) <- enumKV]
-      sequence
-        $ codecSigs
-        <> [ funD putName [clause [conP (mkName enumName') (varP <$> fields)] (normalB [|putWlUInt (sum $flags)|]) []]
-           , valD (varP getName) (normalB [|bimap BodyTooShort $(lamE [conP 'WlUInt [varP byte]] $ foldl appE (conE $ mkName enumName') bits) <$> getWlUInt|]) []
-           ]
-    bitfield_show_clauses =
-      [ Clause
-          [WildP, RecP (mkName enumName') [(mkName $ enumName <> "_" <> field, VarP (mkName $ "field_" <> field)) | field <- enumKeys]]
-          ( NormalB
-              $ AppE (VarE 'Text.Show.showString)
-              $ AppE (AppE (VarE 'intercalate) $ LitE $ StringL " .|. ")
-              $ AppE (AppE (VarE 'fmap) $ VarE 'fst)
-              $ AppE (AppE (VarE 'filter) $ VarE 'snd)
-              $ ListE [TupE [Just $ LitE $ StringL field, Just $ VarE $ mkName $ "field_" <> field] | field <- enumKeys]
-          )
-          []
-      ]
+      let flagsP = conP typeName (varP <$> fields)
+          flagValues = listE [[|bool 0 $(litE $ integerL v) $(varE f)|] | (f, (_, v)) <- zip fields entries]
+          flagNames = listE [[|($(stringE k), $(varE f))|] | (f, (k, _)) <- zip fields entries]
+          bits = [if v == 0 then [|True|] else [|testBit $(varE byte) $(litE . integerL . round $ logBase (2 :: Float) (fromIntegral v))|] | (_, v) <- entries]
+          fromByte = lamE [conP 'WlUInt [varP byte]] $ foldl appE (conE typeName) bits
+          toString = lamE [flagsP] [|intercalate " .|. " [flag | (flag, True) <- $flagNames]|]
+          field k = varBangType (mkName $ enum.name <> "_" <> k) $ bangType (bang noSourceUnpackedness noSourceStrictness) [t|Bool|]
+      decs <-
+        sequence
+          [ dataD (cxt []) typeName [] Nothing [recC typeName [field k | (k, _) <- entries]] [derivClause (Just StockStrategy) [[t|Eq|], [t|Ord|], [t|Generic|]]]
+          , sigD putName [t|$ty -> WirePut ()|]
+          , funD putName [clause [flagsP] (normalB [|putWlUInt (sum $flagValues)|]) []]
+          , sigD getName [t|WireGet (Either MessageError $ty)|]
+          , valD (varP getName) (normalB [|bimap BodyTooShort $fromByte <$> getWlUInt|]) []
+          ]
+      instances <-
+        [d|
+          instance Show $ty where
+            showsPrec _ = showString . $toString
+          |]
+      pure $ decs <> instances
 
 -- | Name the Haskell type of an interface: its name with the first letter in uppercase, like @Wl_surface@.
 wlFormatter :: String -> String
@@ -451,46 +401,37 @@ mkMessageInstances formatter interfaceName prefix2 events = do
   show' <- mkShow interfaceName "showMessage" prefix2 events
   pure [InstanceD Nothing [] (AppT (ConT ''Message) $ ConT . mkName $ prefix2 <> interfaceName) $ put' <> get' <> opc' <> show' <> sender']
 
--- | Create all definitions for a single interface - the class, parsers, builders, enums, opcodes etc.
+-- | Create all definitions for a single interface: its message types, their `Message` instances, and its `Interface` instance.
 loadInterface :: (String -> String) -> Spec.Interface -> Q [Dec]
 loadInterface formatter int = do
-  ifaceName <-
-    lookupTypeName (formatter name') >>= \case
+  iface <-
+    lookupTypeName (formatter int.name) >>= \case
       Just n -> pure n
-      Nothing -> fail $ "sayland: protocol declares interface `" <> name' <> "` but no type `" <> formatter name' <> "` is in scope."
+      Nothing -> fail $ "sayland: protocol declares interface `" <> int.name <> "` but no type `" <> formatter int.name <> "` is in scope."
+  docDecl iface (elemDoc int.description Nothing)
 
-  docDecl ifaceName (elemDoc int.description Nothing)
-  -- Checked while compiling to not contain NUL.
-  wlName <- quoteExp wl name'
-
-  concat
-    <$> sequence
-      [ -- WaylandEvent
-        mkMessages formatter name' "Request" int.requests
-      , mkMessages formatter name' "Event" int.events
-      , mkMessageInstances formatter name' "Event_" $ zip [0 ..] int.events
-      , mkMessageInstances formatter name' "Request_" $ zip [0 ..] int.requests
-      , -- Interface instance
-        pure
-          [ InstanceD
-              Nothing
-              []
-              (AppT (ConT ''Interface) ifaceT)
-              [ TySynInstD $ TySynEqn Nothing (AppT (ConT ''Event) ifaceT) (ConT $ mkName $ "Event_" <> name')
-              , TySynInstD $ TySynEqn Nothing (AppT (ConT ''Request) ifaceT) (ConT $ mkName $ "Request_" <> name')
-              , FunD
-                  'getInterfaceVersion
-                  [Clause [WildP] (NormalB $ LitE $ IntegerL version') []]
-              , FunD
-                  'getInterfaceName
-                  [Clause [WildP] (NormalB wlName) []]
-              ]
-          ]
-      ]
-  where
-    name' = int.name
-    ifaceT = ConT . mkName $ formatter name'
-    version' = toInteger int.version
+  messages <-
+    concat
+      <$> sequence
+        [ mkMessages formatter int.name "Request" int.requests
+        , mkMessages formatter int.name "Event" int.events
+        , mkMessageInstances formatter int.name "Event_" $ zip [0 ..] int.events
+        , mkMessageInstances formatter int.name "Request_" $ zip [0 ..] int.requests
+        ]
+  let ty = conT iface
+      event = conT . mkName $ "Event_" <> int.name
+      request = conT . mkName $ "Request_" <> int.name
+      version = litE . integerL $ toInteger int.version
+      wlName = quoteExp wl int.name -- Checked while compiling to not contain NUL.
+  interface <-
+    [d|
+      instance Interface $ty where
+        type Event $ty = $event
+        type Request $ty = $request
+        getInterfaceVersion _ = $version
+        getInterfaceName _ = $wlName
+      |]
+  pure $ messages <> interface
 
 -- | Generate the enums of one interface, see `mkEnum`.
 loadInterfaceEnums :: Spec.Interface -> Q [Dec]
