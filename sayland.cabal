@@ -103,6 +103,7 @@ library
     Sayland.Connection
     Sayland.Core
     Sayland.Internal.Codegen
+    Sayland.Internal.Codegen.Spec
     Sayland.Internal.Core
     Sayland.Internal.Log
     Sayland.Internal.Object

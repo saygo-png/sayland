@@ -18,7 +18,7 @@ import Data.Char (isSpace, toUpper)
 import Data.Functor
 import Data.List (intercalate)
 import Data.List qualified as L
-import Data.Maybe (catMaybes, fromJust, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Proxy
 import Data.String
 import GHC.Generics (Generic)
@@ -26,33 +26,19 @@ import GHC.TypeError (Unsatisfiable)
 import Language.Haskell.TH
 import Language.Haskell.TH.Quote (QuasiQuoter (quoteExp))
 import Language.Haskell.TH.Syntax
+import Sayland.Internal.Codegen.Spec qualified as Spec
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Wire
 import Text.Show qualified
-import Text.XML.Light
-
--- | An XML name without a namespace.
-qname :: String -> QName
-qname x = QName x Nothing Nothing
-
--- | Look up a required attribute, failing the splice with the element's name when it is absent.
-attr :: String -> Element -> Q String
-attr n el =
-  maybe
-    (fail $ "sayland: element `" <> qName (elName el) <> "` has no `" <> n <> "` attribute")
-    pure
-    (findAttr (qname n) el)
 
 -- | Interfaces created by a @new_id@ argument somewhere in this protocol.
-createdInterfaces :: Element -> [String]
-createdInterfaces e =
+createdInterfaces :: Spec.Protocol -> [String]
+createdInterfaces p =
   [ iface
-  | int <- findChildren (qname "interface") e
-  , msg <- findChildren (qname "request") int <> findChildren (qname "event") int
-  , arg <- findChildren (qname "arg") msg
-  , findAttr (qname "type") arg == Just "new_id"
-  , Just iface <- [findAttr (qname "interface") arg]
+  | int <- p.interfaces
+  , msg <- int.requests <> int.events
+  , Spec.ArgNewId (Just iface) <- (.argType) <$> msg.args
   ]
 
 -- | Whether an interface has a usable 'Object' instance. I.e it exists, and it isn't an 'Unsatisfiable' placeholder.
@@ -79,20 +65,19 @@ isImplemented ty =
 -- interface type names - as they are to be defined by the user. Only globals are
 -- listed: an interface created by a @new_id@ is not registry-bindable. Also emits
 -- the `Global` instances for those globals whose only field is @wlid@.
-generateProtocolTable :: Element -> (String -> String) -> Q [Dec]
-generateProtocolTable e formatter = do
-  protocol <- attr "name" e
-  names <- traverse (attr "name") (findChildren (qname "interface") e)
-  let tname = mkName $ protocol <> "Table"
+generateProtocolTable :: Spec.Protocol -> (String -> String) -> Q [Dec]
+generateProtocolTable p formatter = do
+  let names = (.name) <$> p.interfaces
+      tname = mkName $ p.name <> "Table"
   implementedGlobals <-
     let
-      created = createdInterfaces e
+      created = createdInterfaces p
       globals = filter (\n -> n /= "wl_display" && n `notElem` created) names
      in
       filterM (\n -> lookupTypeName (formatter n) >>= maybe (pure False) isImplemented) globals
   instances <- concat <$> traverse globalInstance implementedGlobals
   defs <- traverse entry implementedGlobals
-  docDecl tname . Just $ "The implemented globals of the @" <> protocol <> "@ protocol, to advertise and bind."
+  docDecl tname . Just $ "The implemented globals of the @" <> p.name <> "@ protocol, to advertise and bind."
   pure
     $ instances
     <> [ SigD tname (ConT ''ProtocolTable)
@@ -122,18 +107,15 @@ generateProtocolTable e formatter = do
 
 -- Haddock {{{
 
--- | Haddock text for an XML element. its @\<description\>@ and the
--- @summary@ attribute as the first paragraph and the body as the rest. Fallback
--- to just @summary@ attribute.
-elemDoc :: Element -> Maybe String
-elemDoc el = escapeHaddock <$> (descDoc <|> summaryAttr el)
+-- | Haddock text of a description, its summary as the first paragraph. Fallback to the @summary@ attribute.
+elemDoc :: Maybe Spec.Description -> Maybe String -> Maybe String
+elemDoc desc summary = escapeHaddock <$> (descDoc <|> oneLine <$> summary)
   where
-    descDoc = do
-      d <- findChild (qname "description") el
-      case catMaybes [summaryAttr d, nonBlank . dedent $ strContent d] of
+    descDoc =
+      desc >>= \d -> case catMaybes [oneLine <$> d.summary, nonBlank $ dedent d.body] of
         [] -> Nothing
         ps -> Just $ intercalate "\n\n" ps
-    summaryAttr e = L.unwords . L.words <$> findAttr (qname "summary") e
+    oneLine = L.unwords . L.words
     nonBlank s = if all isSpace s then Nothing else Just s
 
 -- | Strip the common indentation the description body inherits from the XML file.
@@ -214,11 +196,11 @@ deriveGlobal ty = do
 --
 -- if the enum is a bitfield, instead generates the following:
 -- data Enum_[interface]_[name] = Enum_[interface]_[name] {[name]_[entry] :: Bool, [name]_[entry2] :: Bool, ...} deriving (Eq, Ord, Generic)
-mkEnum :: String -> Element -> Q [Dec]
-mkEnum interfaceName enumEl = do
+mkEnum :: String -> Spec.WlEnum -> Q [Dec]
+mkEnum interfaceName enum = do
   bool
     ( do
-        forM_ entries $ \e -> docDecl (mkName $ enumName'' <> entryName e) (elemDoc e)
+        forM_ enum.entries $ \e -> docDecl (mkName $ enumName'' <> e.name) (elemDoc e.description e.summary)
         docDecl (mkName enumName') enumDoc
         docCodec
         codec <- enumCodec
@@ -247,14 +229,12 @@ mkEnum interfaceName enumEl = do
                  [FunD 'Text.Show.showsPrec bitfield_show_clauses]
              ]
     )
-    isBitfield
+    enum.bitfield
   where
-    enumName = fromJust $ findAttr (qname "name") enumEl
+    enumName = enum.name
     -- Many enums, like most @error@ enums, have no description in the XML.
-    enumDoc = Just . fromMaybe ("The @" <> enumName <> "@ enum of @" <> interfaceName <> "@.") $ elemDoc enumEl
-    entries = findChildren (qname "entry") enumEl
-    entryName e = fromJust $ findAttr (qname "name") e
-    enumKV = [(entryName e, read . fromJust $ findAttr (qname "value") e) | e <- entries]
+    enumDoc = Just . fromMaybe ("The @" <> enumName <> "@ enum of @" <> interfaceName <> "@.") $ elemDoc enum.description Nothing
+    enumKV = [(e.name, e.value) | e <- enum.entries]
     enumKeys = fmap fst enumKV
 
     enumName' = "Enum_" <> interfaceName <> "_" <> enumName
@@ -310,9 +290,6 @@ mkEnum interfaceName enumEl = do
       | enumName == "error"
       ]
 
-    isBitfield = case findAttr (qname "bitfield") enumEl of
-      Just x -> x == "true"
-      Nothing -> False
     bitfieldConstructor = [RecC (mkName enumName') [(mkName $ enumName <> "_" <> name, Bang NoSourceUnpackedness NoSourceStrictness, ConT ''Bool) | name <- enumKeys]]
 
     -- putEnum_[interface]_[name] (Enum_[interface]_[name] a b) = putWlUInt (sum [bool 0 1 a, bool 0 2 b])
@@ -345,56 +322,50 @@ wlFormatter :: String -> String
 wlFormatter [] = []
 wlFormatter (x : xs) = toUpper x : xs
 
--- | The @\<interface\>@ elements of a protocol.
-findInterfaces :: Element -> [Element]
-findInterfaces = findChildren (qname "interface")
-
--- | The @\<protocol\>@ elements of a protocol file, recompiling when it changes.
-readProtocols :: FilePath -> Q [Element]
-readProtocols path = do
+-- | Parse and validate a protocol file, recompiling when it changes. An invalid protocol fails the splice.
+readProtocol :: FilePath -> Q Spec.Protocol
+readProtocol path = do
   addDependentFile path
-  filter ((== qname "protocol") . elName) . onlyElems . parseXML <$> runIO (BS.readFile path)
+  bytes <- runIO $ BS.readFile path
+  either (\err -> fail $ "sayland: invalid protocol file " <> path <> ": " <> err) pure $ Spec.parseProtocol bytes
 
 -- | Load the interfaces of a protocol file, using formatter to format their type names.
 loadProtocolFile :: (String -> String) -> FilePath -> Q [Dec]
 loadProtocolFile formatter path = do
-  protocols <- readProtocols path
-  concat
-    <$> mapM
-      ((<&> concat) . mapM (loadInterface formatter) . findInterfaces)
-      protocols
+  protocol <- readProtocol path
+  concat <$> traverse (loadInterface formatter) protocol.interfaces
 
 -- | Load the enums of every interface in a protocol file. Splice it before the interface types, which can use the enums.
 loadProtocolFileEnums :: FilePath -> Q [Dec]
 loadProtocolFileEnums path = do
-  protocols <- readProtocols path
-  concat . concat <$> mapM (mapM loadInterfaceEnums . findInterfaces) protocols
+  protocol <- readProtocol path
+  concat <$> traverse loadInterfaceEnums protocol.interfaces
 
--- | Generate the t'ProtocolTable' of each protocol in a file, see `generateProtocolTable`.
+-- | Generate the t'ProtocolTable' of the protocol in a file, see `generateProtocolTable`.
 -- Splice it after the `Object` instances, as the tables only list implemented globals.
 generateTables :: (String -> String) -> FilePath -> Q [Dec]
 generateTables formatter path = do
-  protocols <- readProtocols path
-  concat <$> traverse (`generateProtocolTable` formatter) protocols
+  protocol <- readProtocol path
+  generateProtocolTable protocol formatter
 
 -- | Create message types (requests and events).
-mkMessages :: (String -> String) -> String -> String -> [Element] -> Q [Dec]
+mkMessages :: (String -> String) -> String -> String -> [Spec.Message] -> Q [Dec]
 mkMessages formatter interfaceName prefix events = do
   docDecl (mkName prefix') . Just $ prefix <> "s of the t'" <> formatter interfaceName <> "' interface."
   forM_ events $ \e -> do
-    docDecl (conName e) (elemDoc e)
-    forM_ (zip [0 ..] $ findChildren (qname "arg") e) $ \(i, a) ->
-      docArg (conName e) i (elemDoc a)
+    docDecl (conName e) (elemDoc e.description Nothing)
+    forM_ (zip [0 ..] e.args) $ \(i, a) ->
+      docArg (conName e) i (elemDoc a.description a.summary)
   pure [DataD [] (mkName prefix') [] Nothing constructors []]
   where
     prefix' = prefix <> "_" <> interfaceName
-    conName x = mkName $ prefix' <> "_" <> fromJust (findAttr (qname "name") x)
+    conName (x :: Spec.Message) = mkName $ prefix' <> "_" <> x.name
     buildBang x = (Bang NoSourceUnpackedness NoSourceStrictness, (argCodec formatter (senderOf prefix) interfaceName x).argTy)
-    buildRecord x = NormalC (conName x) $ buildBang <$> findChildren (qname "arg") x
+    buildRecord (x :: Spec.Message) = NormalC (conName x) $ buildBang <$> x.args
     constructors = fmap buildRecord events
 
 -- | Generate the `showMessage` method of a `Message` instance.
-mkShow :: String -> String -> String -> [(Word16, Element)] -> Q [Dec]
+mkShow :: String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkShow interfaceName prefix prefix2 events =
   mapM (mkShowC . snd) events <&> \m ->
     [ SigD (mkName prefix) (AppT (AppT ArrowT $ ConT ''AnyObjectID) $ AppT (AppT ArrowT $ ConT $ mkName $ prefix2 <> interfaceName) $ ConT ''String)
@@ -403,34 +374,30 @@ mkShow interfaceName prefix prefix2 events =
   where
     -- showMessage oid (Con a b) = "<interface>@" <> show oid <> ".<message>" <> " { " <> L.intercalate ", " ["a: " <> show a, "b: " <> show b] <> " }"
     -- Messages without arguments get no braces.
-    mkShowC :: Element -> Q Clause
+    mkShowC :: Spec.Message -> Q Clause
     mkShowC e = do
       oid <- newName "oid"
       vars <- traverse newName argNames
-      let header = [|$(stringE $ interfaceName <> "#") <> show (fromAnyObjectID $(varE oid)) <> $(stringE $ "." <> eventName)|]
+      let header = [|$(stringE $ interfaceName <> "#") <> show (fromAnyObjectID $(varE oid)) <> $(stringE $ "." <> e.name)|]
           field (n, v) = [|$(stringE $ n <> ": ") <> show $(varE v)|]
           fields = [|" { " <> L.intercalate ", " $(listE $ field <$> zip argNames vars) <> " }"|]
-      clause [varP oid, conP (mkName $ prefix2 <> interfaceName <> "_" <> eventName) (varP <$> vars)] (normalB $ bool [|$header <> $fields|] header (null argNames)) []
+      clause [varP oid, conP (mkName $ prefix2 <> interfaceName <> "_" <> e.name) (varP <$> vars)] (normalB $ bool [|$header <> $fields|] header (null argNames)) []
       where
-        argNames = fromJust . findAttr (qname "name") <$> findChildren (qname "arg") e
-        eventName = fromJust $ findAttr (qname "name") e
+        argNames = (.name) <$> e.args
 
 -- | Generate the `getOpcode` method of a `Message` instance.
-mkOpcodeGetter :: String -> String -> String -> [(Word16, Element)] -> Q [Dec]
+mkOpcodeGetter :: String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkOpcodeGetter interfaceName prefix prefix2 events =
   mapM mkClause events <&> \m ->
     [ SigD (mkName prefix) (AppT (AppT ArrowT $ ConT $ mkName $ prefix2 <> interfaceName) $ ConT ''Word16)
     , FunD (mkName prefix) $ bool m [Clause [] (NormalB $ AppE (VarE (mkName "error")) $ LitE $ StringL "no events (empty mkEvents output)") []] (null m)
     ]
   where
-    mkClause :: (Word16, Element) -> Q Clause
-    mkClause (opcode, element) = pure $ Clause [ConP (mkName $ prefix2 <> interfaceName <> "_" <> eventName) [] [WildP | _ <- args]] (NormalB $ LitE $ IntegerL $ fromIntegral opcode) []
-      where
-        eventName = fromJust $ findAttr (qname "name") element
-        args = findChildren (qname "arg") element
+    mkClause :: (Word16, Spec.Message) -> Q Clause
+    mkClause (opcode, msg) = pure $ Clause [ConP (mkName $ prefix2 <> interfaceName <> "_" <> msg.name) [] [WildP | _ <- msg.args]] (NormalB $ LitE $ IntegerL $ fromIntegral opcode) []
 
 -- | Generate the `putMessage` method of a `Message` instance.
-mkPut :: (String -> String) -> String -> String -> String -> [(Word16, Element)] -> Q [Dec]
+mkPut :: (String -> String) -> String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkPut formatter interfaceName prefix prefix2 events =
   ( \m ->
       [ SigD (mkName prefix) (AppT (AppT ArrowT $ ConT $ mkName $ prefix2 <> interfaceName) $ AppT (ConT ''WirePut) (TupleT 0))
@@ -439,21 +406,19 @@ mkPut formatter interfaceName prefix prefix2 events =
   )
     <$> traverse mkClause events
   where
-    mkClause :: (Word16, Element) -> Q Clause
-    mkClause (_opcode, element) = do
-      putters <- traverse (\a -> (argCodec formatter (senderOf prefix2) interfaceName a).putter) args
+    mkClause :: (Word16, Spec.Message) -> Q Clause
+    mkClause (_opcode, msg) = do
+      putters <- traverse (\a -> (argCodec formatter (senderOf prefix2) interfaceName a).putter) msg.args
       pure
         $ Clause
-          [ConP (mkName $ prefix2 <> interfaceName <> "_" <> eventName) [] $ fmap (VarP . mkName . ("arg_" <>)) argNames]
+          [ConP (mkName $ prefix2 <> interfaceName <> "_" <> msg.name) [] $ fmap (VarP . mkName . ("arg_" <>)) argNames]
           (NormalB . foldr (\x acc -> InfixE (Just x) (VarE '(>>)) (Just acc)) (AppE (VarE 'pure) (ConE '())) $ zipWith (\p n -> AppE p (VarE $ mkName $ "arg_" <> n)) putters argNames)
           []
       where
-        args = findChildren (qname "arg") element
-        argNames = fromJust . findAttr (qname "name") <$> args
-        eventName = fromJust $ findAttr (qname "name") element
+        argNames = (.name) <$> msg.args
 
 -- | Generate the `getMessage` method of a `Message` instance. An opcode the interface does not have is an `UnknownOpcode`.
-mkParser :: (String -> String) -> String -> String -> String -> [(Word16, Element)] -> Q [Dec]
+mkParser :: (String -> String) -> String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkParser formatter interfaceName prefix prefix2 events = do
   opcode <- newName "opcode"
   sequence
@@ -467,19 +432,17 @@ mkParser formatter interfaceName prefix prefix2 events = do
     --   arg1 <- <get arg 1>
     --   arg2 <- <get arg 2>
     --   pure (pure <Constructor> <*> arg1 <*> arg2) -- inner pure and <*> in Either
-    mkClause :: (Word16, Element) -> Q Clause
-    mkClause (opcode, element) = do
-      vars <- traverse (const $ newName "arg") args
-      let binds = zipWith (\v a -> bindS (varP v) (argCodec formatter (senderOf prefix2) interfaceName a).getter) vars args
+    mkClause :: (Word16, Spec.Message) -> Q Clause
+    mkClause (opcode, msg) = do
+      vars <- traverse (const $ newName "arg") msg.args
+      let binds = zipWith (\v a -> bindS (varP v) (argCodec formatter (senderOf prefix2) interfaceName a).getter) vars msg.args
           built = foldl' (\acc v -> [|$acc <*> $(varE v)|]) [|pure $(conE con)|] vars
       clause [litP . integerL $ fromIntegral opcode] (normalB . doE $ binds <> [noBindS [|pure $built|]]) []
       where
-        args = findChildren (qname "arg") element
-        eventName = fromJust $ findAttr (qname "name") element
-        con = mkName $ prefix2 <> interfaceName <> "_" <> eventName
+        con = mkName $ prefix2 <> interfaceName <> "_" <> msg.name
 
 -- | Create message instances for messages of an interface.
-mkMessageInstances :: (String -> String) -> String -> String -> [(Word16, Element)] -> Q [Dec]
+mkMessageInstances :: (String -> String) -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkMessageInstances formatter interfaceName prefix2 events = do
   put' <- mkPut formatter interfaceName "putMessage" prefix2 events
   get' <- mkParser formatter interfaceName "getMessage" prefix2 events
@@ -489,27 +452,24 @@ mkMessageInstances formatter interfaceName prefix2 events = do
   pure [InstanceD Nothing [] (AppT (ConT ''Message) $ ConT . mkName $ prefix2 <> interfaceName) $ put' <> get' <> opc' <> show' <> sender']
 
 -- | Create all definitions for a single interface - the class, parsers, builders, enums, opcodes etc.
-loadInterface :: (String -> String) -> Element -> Q [Dec]
+loadInterface :: (String -> String) -> Spec.Interface -> Q [Dec]
 loadInterface formatter int = do
-  let events = findChildren (qname "event") int
-  let requests = findChildren (qname "request") int
-
   ifaceName <-
     lookupTypeName (formatter name') >>= \case
       Just n -> pure n
       Nothing -> fail $ "sayland: protocol declares interface `" <> name' <> "` but no type `" <> formatter name' <> "` is in scope."
 
-  docDecl ifaceName (elemDoc int)
+  docDecl ifaceName (elemDoc int.description Nothing)
   -- Checked while compiling to not contain NUL.
   wlName <- quoteExp wl name'
 
   concat
     <$> sequence
       [ -- WaylandEvent
-        mkMessages formatter name' "Request" requests
-      , mkMessages formatter name' "Event" events
-      , mkMessageInstances formatter name' "Event_" $ zip [0 ..] events
-      , mkMessageInstances formatter name' "Request_" $ zip [0 ..] requests
+        mkMessages formatter name' "Request" int.requests
+      , mkMessages formatter name' "Event" int.events
+      , mkMessageInstances formatter name' "Event_" $ zip [0 ..] int.events
+      , mkMessageInstances formatter name' "Request_" $ zip [0 ..] int.requests
       , -- Interface instance
         pure
           [ InstanceD
@@ -528,32 +488,18 @@ loadInterface formatter int = do
           ]
       ]
   where
-    name' = fromJust $ findAttr (qname "name") int
+    name' = int.name
     ifaceT = ConT . mkName $ formatter name'
-    version' = read . fromJust $ findAttr (qname "version") int
+    version' = toInteger int.version
 
 -- | Generate the enums of one interface, see `mkEnum`.
-loadInterfaceEnums :: Element -> Q [Dec]
-loadInterfaceEnums int =
-  concat <$> mapM (mkEnum name) enums
-  where
-    name = fromJust $ findAttr (qname "name") int
-    enums = findChildren (qname "enum") int
+loadInterfaceEnums :: Spec.Interface -> Q [Dec]
+loadInterfaceEnums int = concat <$> mapM (mkEnum int.name) int.enums
 
--- | Whether an @\<arg\>@ may be null, from its @allow-null@ attribute. Only strings and objects can be.
-isNullable :: Element -> Bool
-isNullable element = case findAttr (qname "allow-null") element of
-  Just "true"
-    | findAttr (qname "type") element `elem` [Just "string", Just "object"] -> True
-    | otherwise -> error $ "allow-null on an arg that is not a string or object: " <> show element
-  _ -> False
-
--- | Name of the type of an enum argument. @enum="iface.name"@ refers to another interface's enum.
-enumTypeName :: String -> String -> String
-enumTypeName intName enumName =
-  "Enum_" <> case span (/= '.') enumName of
-    (a, "") -> intName <> "_" <> a
-    (a, _ : b) -> a <> "_" <> b
+-- | Name of the type of an enum argument of the interface with the given name.
+-- @enum="iface.name"@ refers to another interface's enum.
+enumTypeName :: String -> Spec.EnumRef -> String
+enumTypeName intName ref = "Enum_" <> fromMaybe intName ref.interface <> "_" <> ref.name
 
 -- | How an @\<arg\>@ is in Haskell, from the XML: its type, a putter @type -> WirePut ()@,
 -- and a getter @WireGet (Either MessageError type)@ that fails on anything the type rules out.
@@ -564,29 +510,28 @@ senderOf :: String -> Perspective
 senderOf prefix = if "Request" `L.isPrefixOf` prefix then Client else Server
 
 -- | The t'ArgCodec' of an @\<arg\>@ sent by the given side, of the interface with the given name.
-argCodec :: (String -> String) -> Perspective -> String -> Element -> ArgCodec
-argCodec formatter from intName element = case findAttr (qname "enum") element of
-  Just enumName -> let n = enumTypeName intName enumName in ArgCodec (ConT $ mkName n) (varE . mkName $ "put" <> n) (varE . mkName $ "get" <> n)
-  Nothing -> case (findAttr (qname "type") element, findAttr (qname "interface") element, isNullable element) of
-    (Just "new_id", Just x, _) -> ArgCodec (tObject x) [|putWlObjectID . Just . toObjectID|] [|bimap InvalidObjectID (TObjectID . $fromCon) <$> getObjectID|]
-    (Just "new_id", Nothing, _) -> ArgCodec (AppT (ConT ''WlNewId) fromT) [|putWlNewId|] [|first InvalidNewId <$> getWlNewId|]
-    -- Messages carry plain numbers and descriptors but they are wrapped here in wire types.
-    -- This is done so that users don't have to coerce all the time, these newtypes only differ in how they are encoded.
-    (Just "uint", _, _) | intName == "wl_registry", argName == Just "name" -> mayRunOut ''GlobalName [|\(GlobalName n) -> putWlUInt (WlUInt n)|] [|fmap (\(WlUInt n) -> GlobalName n) <$> getWlUInt|]
-    (Just "int", _, _) -> mayRunOut ''Int32 [|putWlInt . WlInt|] [|fmap (\(WlInt i) -> i) <$> getWlInt|]
-    (Just "uint", _, _) -> mayRunOut ''Word32 [|putWlUInt . WlUInt|] [|fmap (\(WlUInt w) -> w) <$> getWlUInt|]
-    (Just "fixed", _, _) -> mayRunOut ''WlFixed [|putWlFixed|] [|getWlFixed|]
-    (Just "array", _, _) -> mayRunOut ''WlArray [|putWlArray|] [|getWlArray|]
-    (Just "fd", _, _) -> ArgCodec (ConT ''Fd) [|putWlFd . WlFd|] [|maybe (Left MissingFd) (\(WlFd fd) -> Right fd) <$> getWlFd|]
-    (Just "string", _, True) -> ArgCodec (ConT ''WlString) [|putWlString|] [|first InvalidString <$> getWlString|]
-    (Just "string", _, False) -> ArgCodec (ConT ''WlText) [|putWlString . Just|] [|(maybe (Left NullString) Right <=< first InvalidString) <$> getWlString|]
-    (Just "object", Just x, True) -> ArgCodec (AppT (ConT ''Maybe) $ tObject x) [|putWlObjectID . fmap toObjectID|] [|bimap BodyTooShort (fmap TObjectID) <$> getWlObjectID|]
-    (Just "object", Just x, False) -> ArgCodec (tObject x) [|putWlObjectID . Just . toObjectID|] [|bimap InvalidObjectID TObjectID <$> getAnyObjectID|]
-    (Just "object", Nothing, True) -> mayRunOut ''WlObjectID [|putWlObjectID|] [|getWlObjectID|]
-    (Just "object", Nothing, False) -> ArgCodec (ConT ''AnyObjectID) [|putWlObjectID . Just|] [|first InvalidObjectID <$> getAnyObjectID|]
-    _ -> error $ "sayland: unsupported arg " <> show element
+argCodec :: (String -> String) -> Perspective -> String -> Spec.Arg -> ArgCodec
+argCodec formatter from intName arg = case arg.argType of
+  Spec.ArgInt (Just ref) -> enumCodec ref
+  Spec.ArgUInt (Just ref) -> enumCodec ref
+  Spec.ArgNewId (Just x) -> ArgCodec (tObject x) [|putWlObjectID . Just . toObjectID|] [|bimap InvalidObjectID (TObjectID . $fromCon) <$> getObjectID|]
+  Spec.ArgNewId Nothing -> ArgCodec (AppT (ConT ''WlNewId) fromT) [|putWlNewId|] [|first InvalidNewId <$> getWlNewId|]
+  -- Messages carry plain numbers and descriptors but they are wrapped here in wire types.
+  -- This is done so that users don't have to coerce all the time, these newtypes only differ in how they are encoded.
+  Spec.ArgUInt Nothing | intName == "wl_registry", arg.name == "name" -> mayRunOut ''GlobalName [|\(GlobalName n) -> putWlUInt (WlUInt n)|] [|fmap (\(WlUInt n) -> GlobalName n) <$> getWlUInt|]
+  Spec.ArgInt Nothing -> mayRunOut ''Int32 [|putWlInt . WlInt|] [|fmap (\(WlInt i) -> i) <$> getWlInt|]
+  Spec.ArgUInt Nothing -> mayRunOut ''Word32 [|putWlUInt . WlUInt|] [|fmap (\(WlUInt w) -> w) <$> getWlUInt|]
+  Spec.ArgFixed -> mayRunOut ''WlFixed [|putWlFixed|] [|getWlFixed|]
+  Spec.ArgArray -> mayRunOut ''WlArray [|putWlArray|] [|getWlArray|]
+  Spec.ArgFd -> ArgCodec (ConT ''Fd) [|putWlFd . WlFd|] [|maybe (Left MissingFd) (\(WlFd fd) -> Right fd) <$> getWlFd|]
+  Spec.ArgString True -> ArgCodec (ConT ''WlString) [|putWlString|] [|first InvalidString <$> getWlString|]
+  Spec.ArgString False -> ArgCodec (ConT ''WlText) [|putWlString . Just|] [|(maybe (Left NullString) Right <=< first InvalidString) <$> getWlString|]
+  Spec.ArgObject True (Just x) -> ArgCodec (AppT (ConT ''Maybe) $ tObject x) [|putWlObjectID . fmap toObjectID|] [|bimap BodyTooShort (fmap TObjectID) <$> getWlObjectID|]
+  Spec.ArgObject False (Just x) -> ArgCodec (tObject x) [|putWlObjectID . Just . toObjectID|] [|bimap InvalidObjectID TObjectID <$> getAnyObjectID|]
+  Spec.ArgObject True Nothing -> mayRunOut ''WlObjectID [|putWlObjectID|] [|getWlObjectID|]
+  Spec.ArgObject False Nothing -> ArgCodec (ConT ''AnyObjectID) [|putWlObjectID . Just|] [|first InvalidObjectID <$> getAnyObjectID|]
   where
-    argName = findAttr (qname "name") element
+    enumCodec ref = let n = enumTypeName intName ref in ArgCodec (ConT $ mkName n) (varE . mkName $ "put" <> n) (varE . mkName $ "get" <> n)
     tObject = AppT (ConT ''TObjectID) . ConT . mkName . formatter
     -- A @new_id@ is in the range of the side that sends it.
     (fromCon, fromT) = case from of
