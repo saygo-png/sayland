@@ -1,6 +1,5 @@
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
@@ -15,14 +14,13 @@ import Data.Bits (Bits (shiftL), (.|.))
 import Foreign (Storable (peek), castPtr, nullPtr, plusPtr)
 import GHC.Exception
 import MMAP (mapShared, mkMmapFlags, mmap, protRead, protWrite)
-import Sayland.Internal.Codegen
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
+import Sayland.Internal.Protocols.DmaBuf.Generated
 import Sayland.Internal.Protocols.Wayland
+import Sayland.Internal.Protocols.Wayland.Generated
 import Sayland.Wire
 import System.Posix (closeFd)
-
-$(generateProtocol "xml-protocols/linux-dmabuf-v1.xml")
 
 -- Objects {{{
 

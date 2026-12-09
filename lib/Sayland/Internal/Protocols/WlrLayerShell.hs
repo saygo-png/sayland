@@ -1,19 +1,12 @@
-{-# LANGUAGE FunctionalDependencies #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
-{-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
 -- | Description: Internals of Sayland.Protocols.WlrLayerShell
 module Sayland.Internal.Protocols.WlrLayerShell (module Sayland.Internal.Protocols.WlrLayerShell) where
 
-import Sayland.Internal.Codegen
 import Sayland.Internal.Core
-import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland
-import Sayland.Internal.Protocols.XdgShell
-
-$(generateProtocol "xml-protocols/wlr-layer-shell-unstable-v1.xml")
+import Sayland.Internal.Protocols.WlrLayerShell.Generated
 
 -- Objects {{{
 

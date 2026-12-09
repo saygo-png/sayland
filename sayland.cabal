@@ -110,11 +110,17 @@ library
     Sayland.Internal.Object
     Sayland.Internal.Prelude
     Sayland.Internal.Protocols.DmaBuf
+    Sayland.Internal.Protocols.DmaBuf.Generated
     Sayland.Internal.Protocols.ExtWorkspace
+    Sayland.Internal.Protocols.ExtWorkspace.Generated
     Sayland.Internal.Protocols.Fifo
+    Sayland.Internal.Protocols.Fifo.Generated
     Sayland.Internal.Protocols.Wayland
+    Sayland.Internal.Protocols.Wayland.Generated
     Sayland.Internal.Protocols.WlrLayerShell
+    Sayland.Internal.Protocols.WlrLayerShell.Generated
     Sayland.Internal.Protocols.XdgShell
+    Sayland.Internal.Protocols.XdgShell.Generated
     Sayland.Log
     Sayland.Object
     Sayland.Protocols.DmaBuf

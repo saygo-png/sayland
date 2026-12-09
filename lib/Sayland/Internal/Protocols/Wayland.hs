@@ -1,10 +1,7 @@
-{-# LANGUAGE FunctionalDependencies #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
-{-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
 -- | Description: Internals of Sayland.Protocols.Wayland
@@ -32,14 +29,12 @@ import Foreign (Ptr, nullPtr)
 import GHC.IORef (atomicSwapIORef)
 import GHC.TypeError
 import MMAP (mapShared, mkMmapFlags, mmap, munmap, protRead, protWrite)
-import Sayland.Internal.Codegen
 import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
+import Sayland.Internal.Protocols.Wayland.Generated
 import Sayland.Wire
 import System.Posix (setFdSize)
-
-$(generateProtocol "xml-protocols/wayland.xml")
 
 -- | Constant representing the t'Wl_display' ID which is always 1 in Wayland.
 wlDisplayId :: TObjectID Wl_display

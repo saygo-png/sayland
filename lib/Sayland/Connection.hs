@@ -19,6 +19,7 @@ import Network.Socket
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland
+import Sayland.Internal.Protocols.Wayland.Generated
 import Sayland.Log
 import Sayland.Object (sendMsg)
 import Sayland.Wire

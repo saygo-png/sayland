@@ -7,6 +7,13 @@
 -- A compositor that advertises fifo, as one using `fifo_v1Table` does, lowers the barrier of the surfaces it presents
 -- after each latching deadline with `clearFifoBarrier`. Without that, updates that wait for the barrier are never
 -- applied.
-module Sayland.Protocols.Fifo (module Sayland.Internal.Protocols.Fifo) where
+module Sayland.Protocols.Fifo (
+  -- * Implementation
+  module Sayland.Internal.Protocols.Fifo,
+
+  -- * Generated
+  module Sayland.Internal.Protocols.Fifo.Generated,
+) where
 
 import Sayland.Internal.Protocols.Fifo
+import Sayland.Internal.Protocols.Fifo.Generated

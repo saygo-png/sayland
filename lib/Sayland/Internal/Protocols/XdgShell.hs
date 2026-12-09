@@ -1,10 +1,6 @@
-{-# LANGUAGE DefaultSignatures #-}
-{-# LANGUAGE FunctionalDependencies #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
-{-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
 -- | Description: Internals of Sayland.Protocols.XdgShell
@@ -14,14 +10,13 @@ import Control.Monad
 import Data.Data (cast)
 import Data.Int
 import Data.Maybe
-import Sayland.Internal.Codegen
 import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland
+import Sayland.Internal.Protocols.Wayland.Generated
+import Sayland.Internal.Protocols.XdgShell.Generated
 import Sayland.Wire
-
-$(generateProtocol "xml-protocols/xdg-shell.xml")
 
 -- Objects {{{
 

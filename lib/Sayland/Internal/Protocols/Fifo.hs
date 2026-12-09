@@ -1,6 +1,4 @@
-{-# LANGUAGE FunctionalDependencies #-}
 {-# LANGUAGE QuasiQuotes #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
@@ -11,14 +9,13 @@ import Control.Monad (when)
 import Data.Foldable (traverse_)
 import Data.Text qualified as T
 import Data.Typeable (cast)
-import Sayland.Internal.Codegen
 import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
+import Sayland.Internal.Protocols.Fifo.Generated
 import Sayland.Internal.Protocols.Wayland
+import Sayland.Internal.Protocols.Wayland.Generated
 import Sayland.Wire
-
-$(generateProtocol "xml-protocols/fifo-v1.xml")
 
 -- Objects {{{
 

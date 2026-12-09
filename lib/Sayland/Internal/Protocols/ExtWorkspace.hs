@@ -1,6 +1,4 @@
-{-# LANGUAGE FunctionalDependencies #-}
 {-# LANGUAGE QuasiQuotes #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
@@ -11,14 +9,12 @@ import Control.Monad
 import Control.Monad.IO.Class
 import Data.Foldable
 import Data.Maybe
-import Sayland.Internal.Codegen
 import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
+import Sayland.Internal.Protocols.ExtWorkspace.Generated
 import Sayland.Internal.Protocols.Wayland
 import Sayland.Wire
-
-$(generateProtocol "xml-protocols/ext-workspace-v1.xml")
 
 -- Objects {{{
 
