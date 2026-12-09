@@ -19,10 +19,8 @@ import Data.Functor
 import Data.List (intercalate)
 import Data.List qualified as L
 import Data.Maybe (fromMaybe)
-import Data.Proxy
 import Data.String
 import GHC.Generics (Generic)
-import GHC.TypeError (Unsatisfiable)
 import Language.Haskell.TH
 import Language.Haskell.TH.Quote (QuasiQuoter (quoteExp))
 import Language.Haskell.TH.Syntax
@@ -30,79 +28,6 @@ import Sayland.Internal.Codegen.Spec qualified as Spec
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Wire
-
--- | Interfaces created by a @new_id@ argument somewhere in this protocol.
-createdInterfaces :: Spec.Protocol -> [String]
-createdInterfaces p =
-  [ iface
-  | int <- p.interfaces
-  , msg <- int.requests <> int.events
-  , Spec.ArgNewId (Just iface) <- (.argType) <$> msg.args
-  ]
-
--- | Whether an interface has a usable 'Object' instance. I.e it exists, and it isn't an 'Unsatisfiable' placeholder.
--- Also throw error if an object is `Unsatisfiable` but the global instance of it isn't.
-isImplemented :: Name -> Q Bool
-isImplemented ty =
-  reifyInstances ''Object [ConT ty] >>= \case
-    [InstanceD _ ctx _ _]
-      | any isUnsatisfiable ctx -> do
-          hasGlobal <- isInstance ''Global [ConT ty]
-          unless hasGlobal
-            . fail
-            $ "sayland: "
-            <> nameBase ty
-            <> " is a global with an Unsatisfiable `Object` instance. declare the same for `Global`."
-          pure False
-      | otherwise -> pure True
-    _ -> pure False
-  where
-    isUnsatisfiable (AppT (ConT n) _) = n == ''Unsatisfiable
-    isUnsatisfiable _ = False
-
--- | Generates the table for the given protocol, using formatter to format
--- interface type names - as they are to be defined by the user. Only globals are
--- listed: an interface created by a @new_id@ is not registry-bindable. Also emits
--- the `Global` instances for those globals whose only field is @wlid@.
-generateProtocolTable :: Spec.Protocol -> (String -> String) -> Q [Dec]
-generateProtocolTable p formatter = do
-  let names = (.name) <$> p.interfaces
-      tname = mkName $ p.name <> "Table"
-  implementedGlobals <-
-    let
-      created = createdInterfaces p
-      globals = filter (\n -> n /= "wl_display" && n `notElem` created) names
-     in
-      filterM (\n -> lookupTypeName (formatter n) >>= maybe (pure False) isImplemented) globals
-  instances <- concat <$> traverse globalInstance implementedGlobals
-  defs <- traverse entry implementedGlobals
-  docDecl tname . Just $ "The implemented globals of the @" <> p.name <> "@ protocol, to advertise and bind."
-  pure
-    $ instances
-    <> [ SigD tname (ConT ''ProtocolTable)
-       , ValD (VarP tname) (NormalB $ ListE defs) []
-       ]
-  where
-    globalInstance n =
-      lookupTypeName (formatter n) >>= \case
-        Just ty -> deriveGlobal ty
-        Nothing -> fail $ "sayland: protocol declares global `" <> n <> "` but no type `" <> formatter n <> "` is in scope."
-    entry x = do
-      oid <- newName "oid"
-      pure
-        $ TupE
-          [ Just $ AppE (VarE 'getInterfaceName) (proxy x)
-          , -- InterfaceEntry <version> <constructor>
-            Just
-              $ AppE
-                (AppE (ConE 'InterfaceEntry) (AppE (VarE 'getInterfaceVersion) (proxy x)))
-              $ LamE [VarP oid]
-              $ AppE (AppE (VarE '(<$>)) (ConE 'SomeObject))
-              $ SigE
-                (AppE (VarE 'global) (AppE (ConE 'TObjectID) (VarE oid)))
-                (AppT (ConT ''IO) (ConT . mkName $ formatter x))
-          ]
-    proxy x = SigE (ConE 'Proxy) (AppT (ConT ''Proxy) (ConT . mkName $ formatter x))
 
 -- Haddock {{{
 
@@ -176,52 +101,6 @@ docArg :: Name -> Int -> Maybe String -> Q ()
 docArg n i = mapM_ (addModFinalizer . putDoc (ArgDoc n i))
 
 -- }}}
-
--- | @instance Global T@, for globals whose only field is @wlid@ the default
--- method coerces the id. Reports warns for globals that need to be handwritten.
-deriveGlobal :: Name -> Q [Dec]
-deriveGlobal ty = do
-  (_cn, fields) <- soleRecordCon ty
-  case fields of
-    [("wlid", _)] -> [d|instance Global $(conT ty)|]
-    fs
-      | "wlid" `notElem` fmap fst fs ->
-          fail $ "sayland: " <> nameBase ty <> " has no `wlid` field"
-      | otherwise -> do
-          declared <- isInstance ''Global [ConT ty]
-          unless declared
-            . reportWarning
-            . intercalate "\n"
-            $ [ "sayland: " <> nameBase ty <> " is a global with fields beyond `wlid`, so its"
-              , "  `Global` instance cannot be derived. Write one above the `generateTables`"
-              , "  splice, e.g."
-              , ""
-              , "    instance Global " <> nameBase ty <> " where"
-              , "      global i = " <> nameBase ty <> " i <$> newIORef ..."
-              , ""
-              , "  fields to initialise: " <> intercalate ", " [f | (f, _) <- fs, f /= "wlid"]
-              ]
-          pure []
-  where
-    -- Strip the @$sel:wlid:Wl_seat@ mangling DuplicateRecordFields can introduce.
-    fieldBase :: Name -> String
-    fieldBase n = case nameBase n of
-      '$' : 's' : 'e' : 'l' : ':' : rest -> takeWhile (/= ':') rest
-      b -> b
-
-    -- Constructor of a record with its fields.
-    soleRecordCon :: Name -> Q (Name, [(String, Type)])
-    soleRecordCon typ = do
-      con <-
-        reify typ >>= \case
-          TyConI (NewtypeD _ _ _ _ c _) -> pure c
-          TyConI (DataD _ _ _ _ [c] _) -> pure c
-          TyConI (DataD _ _ _ _ cs _) ->
-            fail $ "sayland: " <> nameBase typ <> " has " <> show (length cs) <> " constructors, expected 1"
-          _ -> fail $ "sayland: " <> nameBase typ <> " is not a data or newtype declaration"
-      case con of
-        RecC cn fields -> pure (cn, [(fieldBase f, t) | (f, _, t) <- fields])
-        _ -> fail $ "sayland: " <> nameBase typ <> " is not a record"
 
 -- | Defines an enum with its codec and `Show` instance, and for @error@ enums an `ErrorCode` instance.
 --
@@ -314,11 +193,13 @@ readProtocol path = do
   bytes <- runIO $ BS.readFile path
   either (\err -> fail $ "sayland: invalid protocol file " <> path <> ": " <> err) pure $ Spec.parseProtocol bytes
 
--- | Load the interfaces of a protocol file, using formatter to format their type names.
+-- | Load the interfaces of a protocol file and the list of its globals (see `loadGlobals`), using formatter to format their type names.
 loadProtocolFile :: (String -> String) -> FilePath -> Q [Dec]
 loadProtocolFile formatter path = do
   protocol <- readProtocol path
-  concat <$> traverse (loadInterface formatter) protocol.interfaces
+  interfaces <- concat <$> traverse (loadInterface formatter) protocol.interfaces
+  globals <- loadGlobals formatter protocol
+  pure $ interfaces <> globals
 
 -- | Load the enums of every interface in a protocol file. Splice it before the interface types, which can use the enums.
 loadProtocolFileEnums :: FilePath -> Q [Dec]
@@ -326,12 +207,24 @@ loadProtocolFileEnums path = do
   protocol <- readProtocol path
   concat <$> traverse loadInterfaceEnums protocol.interfaces
 
--- | Generate the t'ProtocolTable' of the protocol in a file, see `generateProtocolTable`.
--- Splice it after the `Object` instances, as the tables only list implemented globals.
-generateTables :: (String -> String) -> FilePath -> Q [Dec]
-generateTables formatter path = do
-  protocol <- readProtocol path
-  generateProtocolTable protocol formatter
+-- | Generate the list of a protocol's globals for `globalTable`, like
+-- @type Globals_fifo_v1 = '[Wp_fifo_manager_v1]@.
+--
+-- Globals are the interfaces that no message of the protocol creates with a @new_id@.
+-- @wl_display@ isn't one, as it exists from the start.
+loadGlobals :: (String -> String) -> Spec.Protocol -> Q [Dec]
+loadGlobals formatter protocol = do
+  docDecl name . Just $ "The globals of the @" <> protocol.name <> "@ protocol."
+  pure <$> tySynD name [] (foldr (\i is -> [t|$(conT . mkName $ formatter i) : $is|]) [t|'[]|] globals)
+  where
+    name = mkName $ "Globals_" <> protocol.name
+    globals = filter (`notElem` "wl_display" : created) $ (.name) <$> protocol.interfaces
+    created =
+      [ iface
+      | int <- protocol.interfaces
+      , msg <- int.requests <> int.events
+      , Spec.ArgNewId (Just iface) <- (.argType) <$> msg.args
+      ]
 
 -- | Create message types (requests and events).
 mkMessages :: (String -> String) -> String -> String -> [Spec.Message] -> Q [Dec]

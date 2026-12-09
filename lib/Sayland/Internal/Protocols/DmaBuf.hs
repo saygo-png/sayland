@@ -83,6 +83,8 @@ $(loadProtocolFile wlFormatter "xml-protocols/linux-dmabuf-v1.xml")
 
 -- Implementations {{{
 -- Zwp_linux_dmabuf_v1 {{{
+instance Global Zwp_linux_dmabuf_v1
+
 instance Object Zwp_linux_dmabuf_v1 where
   type IfaceOf Zwp_linux_dmabuf_v1 = Zwp_linux_dmabuf_v1
   onRequest dmabuf msg@Request_zwp_linux_dmabuf_v1_destroy =
@@ -191,6 +193,8 @@ instance Object Zwp_linux_dmabuf_feedback_v1 where
 -- }}}
 -- }}}
 
-$(generateTables wlFormatter "xml-protocols/linux-dmabuf-v1.xml")
+-- | The implemented globals of the @linux_dmabuf_v1@ protocol, to advertise and bind.
+linux_dmabuf_v1Table :: ProtocolTable
+linux_dmabuf_v1Table = globalTable Globals_linux_dmabuf_v1
 
 -- vim: foldmethod=marker

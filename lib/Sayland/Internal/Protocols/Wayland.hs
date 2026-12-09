@@ -622,6 +622,8 @@ instance Object Wl_registry where
 -- }}}
 
 -- Wl_compositor {{{
+instance Global Wl_compositor
+
 instance Object Wl_compositor where
   type IfaceOf Wl_compositor = Wl_compositor
   onRequest obj msg@(Request_wl_compositor_create_surface wlid) = do
@@ -875,6 +877,8 @@ instance Object Wl_data_device where
 -- }}}
 
 -- Wl_data_device_manager {{{
+instance Global Wl_data_device_manager
+
 instance Object Wl_data_device_manager where
   type IfaceOf Wl_data_device_manager = Wl_data_device_manager
   onRequest mgr msg@(Request_wl_data_device_manager_create_data_source sourceId) = do
@@ -981,6 +985,8 @@ instance Object Wl_surface where
 -- }}}
 
 -- Wl_seat {{{
+instance Global Wl_seat
+
 instance Object Wl_seat where
   type IfaceOf Wl_seat = Wl_seat
   onRequest seat msg@(Request_wl_seat_get_pointer wlid) = do
@@ -1124,6 +1130,8 @@ instance Object Wl_region where
 -- }}}
 
 -- Wl_subcompositor {{{
+instance Global Wl_subcompositor
+
 instance Object Wl_subcompositor where
   type IfaceOf Wl_subcompositor = Wl_subcompositor
   onRequest subcompositor msg@Request_wl_subcompositor_destroy =
@@ -1211,6 +1219,8 @@ instance Object Wl_subsurface where
 -- }}}
 
 -- Wl_fixes {{{
+instance Global Wl_fixes
+
 instance Object Wl_fixes where
   type IfaceOf Wl_fixes = Wl_fixes
   onRequest fixes msg@Request_wl_fixes_destroy{} =
@@ -1262,6 +1272,8 @@ tryBindToInterface registry = do
 -- }}}
 -- }}}
 
-$(generateTables wlFormatter "xml-protocols/wayland.xml")
+-- | The implemented globals of the @wayland@ protocol, to advertise and bind.
+waylandTable :: ProtocolTable
+waylandTable = globalTable (type (Globals_wayland `Without` Wl_shell))
 
 -- vim: foldmethod=marker

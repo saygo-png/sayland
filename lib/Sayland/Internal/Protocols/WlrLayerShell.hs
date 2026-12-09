@@ -26,6 +26,8 @@ $(loadProtocolFile wlFormatter "xml-protocols/wlr-layer-shell-unstable-v1.xml")
 
 -- Implementations {{{
 -- zwlr_layer_shell_v1 {{{
+instance Global Zwlr_layer_shell_v1
+
 instance Object Zwlr_layer_shell_v1 where
   type IfaceOf Zwlr_layer_shell_v1 = Zwlr_layer_shell_v1
   onRequest shell msg@(Request_zwlr_layer_shell_v1_get_layer_surface layerSurfaceId _surfaceId _outputId _layer _namespace) = do
@@ -54,6 +56,8 @@ instance Object Zwlr_layer_surface_v1 where
 -- }}}
 -- }}}
 
-$(generateTables wlFormatter "xml-protocols/wlr-layer-shell-unstable-v1.xml")
+-- | The implemented globals of the @wlr_layer_shell_unstable_v1@ protocol, to advertise and bind.
+wlr_layer_shell_unstable_v1Table :: ProtocolTable
+wlr_layer_shell_unstable_v1Table = globalTable Globals_wlr_layer_shell_unstable_v1
 
 -- vim: foldmethod=marker

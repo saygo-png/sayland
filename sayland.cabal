@@ -45,6 +45,7 @@ common common-options
     OverloadedRecordDot
     OverloadedStrings
     PartialTypeSignatures
+    RequiredTypeArguments
 
 common executable-options
   ghc-options:

@@ -48,6 +48,8 @@ $(loadProtocolFile wlFormatter "xml-protocols/fifo-v1.xml")
 
 -- Implementations {{{
 -- Wp_fifo_manager_v1 {{{
+instance Global Wp_fifo_manager_v1
+
 instance Object Wp_fifo_manager_v1 where
   type IfaceOf Wp_fifo_manager_v1 = Wp_fifo_manager_v1
   onRequest manager msg@Request_wp_fifo_manager_v1_destroy =
@@ -100,6 +102,8 @@ instance Object Wp_fifo_v1 where
 -- }}}
 -- }}}
 
-$(generateTables wlFormatter "xml-protocols/fifo-v1.xml")
+-- | The implemented globals of the @fifo_v1@ protocol, to advertise and bind.
+fifo_v1Table :: ProtocolTable
+fifo_v1Table = globalTable Globals_fifo_v1
 
 -- vim: foldmethod=marker

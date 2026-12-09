@@ -1,3 +1,4 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE DefaultSignatures #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE TypeFamilyDependencies #-}
@@ -8,7 +9,7 @@
 module Sayland.Internal.Core (module Sayland.Internal.Core) where
 
 import Control.Concurrent (forkIO)
-import Control.Exception hiding (throwIO)
+import Control.Exception hiding (TypeError, throwIO)
 import Control.Monad
 import Control.Monad.Reader
 import Data.Binary
@@ -21,6 +22,7 @@ import Data.Kind
 import Data.Map (Map)
 import Data.Typeable
 import GHC.Records (HasField)
+import GHC.TypeError (ErrorMessage (..), TypeError)
 import Network.Socket (Socket, close)
 import Sayland.Internal.Log
 import Sayland.Internal.Prelude
@@ -59,6 +61,36 @@ class (Object o) => Global o where
   global :: TObjectID (IfaceOf o) -> IO o
   default global :: (Coercible (TObjectID (IfaceOf o)) o) => TObjectID (IfaceOf o) -> IO o
   global = pure . coerce
+
+-- | Interfaces that all have an object implementing them as a `Global`.
+class Globals (is :: [Type]) where
+  globalEntries :: ProtocolTable
+
+instance Globals '[] where
+  globalEntries = []
+
+instance (Global o, IfaceOf o ~ i, Globals is) => Globals (i : is) where
+  globalEntries = (getInterfaceName (Proxy @i), entry) : globalEntries @is
+    where
+      entry =
+        InterfaceEntry
+          { version = getInterfaceVersion (Proxy @i)
+          , construct = fmap SomeObject . global @o . TObjectID
+          }
+
+-- | The t'ProtocolTable' of a list of interfaces, like the generated @Globals_wayland@.
+-- It only compiles if all of them are implemented. Leave out the ones that are not using `Without`.
+--
+-- > globalTable Globals_fifo_v1
+-- > globalTable (Globals_wayland `Without` Wl_shell)
+globalTable :: forall (is :: [Type]) -> (Globals is) => ProtocolTable
+globalTable is = globalEntries @is
+
+-- | A list of interfaces without the given one, which has to be in it.
+type family Without (is :: [Type]) (x :: Type) :: [Type] where
+  Without '[] x = TypeError (Text "Cannot leave out " :<>: ShowType x :<>: Text ", it is not in the list of globals.")
+  Without (x : is) x = is
+  Without (i : is) x = i : Without is x
 
 -- | Incoming message to Client/Server's object
 type Incoming :: Perspective -> Type -> Type
@@ -240,7 +272,7 @@ data InterfaceEntry = InterfaceEntry
   , construct :: AnyObjectID -> IO SomeObject
   }
 
--- | The interfaces of a protocol by name. Each protocol module generates one, like @waylandTable@.
+-- | The interfaces of a protocol by name. Each protocol module has one, like @waylandTable@.
 -- Combine them with '<>'.
 type ProtocolTable = [(WlText, InterfaceEntry)]
 

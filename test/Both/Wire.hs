@@ -1,4 +1,3 @@
-{-# LANGUAGE RequiredTypeArguments #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 -- | Description : Tests for the wire.

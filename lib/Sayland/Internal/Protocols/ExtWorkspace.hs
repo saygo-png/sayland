@@ -183,6 +183,8 @@ instance Object Ext_workspace_handle_v1 where
 -- }}}
 -- }}}
 
-$(generateTables wlFormatter "xml-protocols/ext-workspace-v1.xml")
+-- | The implemented globals of the @ext_workspace_v1@ protocol, to advertise and bind.
+ext_workspace_v1Table :: ProtocolTable
+ext_workspace_v1Table = globalTable Globals_ext_workspace_v1
 
 -- vim: foldmethod=marker

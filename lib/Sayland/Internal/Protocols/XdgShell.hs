@@ -68,6 +68,8 @@ $(loadProtocolFile wlFormatter "xml-protocols/xdg-shell.xml")
 -- Implementations {{{
 -- Xdg_wm_base {{{
 
+instance Global Xdg_wm_base
+
 instance Object Xdg_wm_base where
   type IfaceOf Xdg_wm_base = Xdg_wm_base
   onRequest wm_base msg@Request_xdg_wm_base_destroy =
@@ -212,6 +214,8 @@ instance Object Xdg_popup where
 -- }}}
 -- }}}
 
-$(generateTables wlFormatter "xml-protocols/xdg-shell.xml")
+-- | The implemented globals of the @xdg_shell@ protocol, to advertise and bind.
+xdg_shellTable :: ProtocolTable
+xdg_shellTable = globalTable Globals_xdg_shell
 
 -- vim: foldmethod=marker
