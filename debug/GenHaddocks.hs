@@ -30,6 +30,7 @@ main = do
     readProcess "cabal" ["haddock-project", "--hackage", "--output=" <> output, "lib:sayland", "lib:sayland-wire"] ""
   T.putStrLn $ processRawOutput (fromString rawHaddockOutput)
   fixWireLinks output
+  numberCollapsibleIds output
 
 -- | Remove bogus warnings: those related to https://github.com/haskell/haddock/issues/1071, the headers
 -- they leave without entries, and those about modules exporting themselves with @module M (module M)@.
@@ -89,3 +90,17 @@ replaceHackageLinks target text = case T.breakOn prefix text of
   where
     prefix :: T.Text
     prefix = "https://hackage.haskell.org/package/sayland-"
+
+-- | Haddock renders the docs of constructors, fields and arguments without a name, so every
+-- collapsible section in them gets the same id, @ch:noid:0@, and every toggle opens the same one.
+-- Number them apart. Each id appears twice, on the toggle and then on its section.
+numberCollapsibleIds :: FilePath -> IO ()
+numberCollapsibleIds output = do
+  let sayland = output </> "sayland"
+  pages <- filter (".html" `isSuffixOf`) <$> listDirectory sayland
+  for_ pages $ \f -> Utf8.readFile (sayland </> f) >>= Utf8.writeFile (sayland </> f) . number
+  where
+    number text = case T.splitOn "ch:noid:" text of
+      [] -> text
+      first : rest -> first <> mconcat (zipWith idFor [0 :: Int ..] rest)
+    idFor i rest = "ch:noid" <> T.pack (show (i `div` 2)) <> ":" <> rest

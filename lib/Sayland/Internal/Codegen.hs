@@ -14,11 +14,11 @@ import Data.Binary
 import Data.Bits
 import Data.Bool
 import Data.ByteString qualified as BS
-import Data.Char (isSpace, toUpper)
+import Data.Char (isAlphaNum, isSpace, toUpper)
 import Data.Functor
 import Data.List (intercalate)
 import Data.List qualified as L
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Proxy
 import Data.String
 import GHC.Generics (Generic)
@@ -106,22 +106,57 @@ generateProtocolTable p formatter = do
 
 -- Haddock {{{
 
--- | Haddock text of a description, its summary as the first paragraph. Fallback to the @summary@ attribute.
+-- | Haddock text of a description: its summary, with its body in a collapsed section below.
+-- Fallback to the @summary@ attribute.
 elemDoc :: Maybe Spec.Description -> Maybe String -> Maybe String
-elemDoc desc summary = escapeHaddock <$> (descDoc <|> oneLine <$> summary)
+elemDoc desc summary = descDoc <|> sentence <$> summary
   where
     descDoc =
-      desc >>= \d -> case catMaybes [oneLine <$> d.summary, nonBlank $ dedent d.body] of
-        [] -> Nothing
-        ps -> Just $ intercalate "\n\n" ps
-    oneLine = L.unwords . L.words
-    nonBlank s = if all isSpace s then Nothing else Just s
+      desc >>= \d -> case (sentence <$> d.summary, body d.body) of
+        (Just s, Just b) -> Just $ s <> "\n\n==== __Details__\n\n" <> b
+        (s, b) -> s <|> b
+    body s = if all isSpace s then Nothing else Just . haddockBody $ dedent s
+
+-- | A summary as a sentence, so @create new surface@ becomes @Create new surface.@
+sentence :: String -> String
+sentence = inline . capitalise . punctuate . L.unwords . L.words
+  where
+    capitalise (c : cs) = toUpper c : cs
+    capitalise [] = []
+    punctuate t = if null t || "." `L.isSuffixOf` t then t else t <> "."
+
+-- | The plain text of a description body as Haddock markup.
+--
+-- Haddock only sees a list after a blank line, and a nested list indented by 4 spaces,
+-- while the XML nests lists by 2 spaces without blank lines. So a blank line goes before
+-- every list item, and indentation is doubled.
+haddockBody :: String -> String
+haddockBody = intercalate "\n" . concatMap line . L.lines
+  where
+    line l =
+      let (indent, text) = L.span (== ' ') l
+          markup = (indent <> indent) <> inline text
+       in if "- " `L.isPrefixOf` text || "* " `L.isPrefixOf` text then ["", markup] else [markup]
+
+-- | Escape a line of text, except that a URL becomes a link and a @\'name\'@ becomes code.
+inline :: String -> String
+inline = L.unwords . fmap word . L.words
+  where
+    word w
+      | "http://" `L.isPrefixOf` w || "https://" `L.isPrefixOf` w =
+          let url = L.dropWhileEnd (`elem` (".,;:)" :: String)) w
+           in "<" <> url <> ">" <> escapeHaddock (drop (length url) w)
+    word ('\'' : rest)
+      | (name@(_ : _), '\'' : after) <- L.span isNameChar rest = "@" <> name <> "@" <> escapeHaddock after
+    word w = escapeHaddock w
+    isNameChar c = isAlphaNum c || c == '_'
 
 -- | Strip the common indentation the description body inherits from the XML file.
 dedent :: String -> String
 dedent s = intercalate "\n" $ strip <$> body
   where
-    body = L.dropWhileEnd blank . dropWhile blank $ L.lines s
+    body = L.dropWhileEnd blank . dropWhile blank . L.lines $ concatMap expandTab s
+    expandTab c = if c == '\t' then replicate 8 ' ' else [c]
     blank :: [Char] -> Bool = all isSpace
     indent = case filter (not . blank) body of
       [] -> 0
