@@ -441,7 +441,7 @@ dropObject msg oid@(TObjectID i) = do
 
 -- | `forwardMessage` followed by `dropObject`, the results put in an t`Outbox`.
 -- Most destructor handlers can be implemented in one line by just calling this.
-forwardAndDrop :: (Interface i, Message m) => i -> m -> Wayland p Outbox
+forwardAndDrop :: (Object o, Message m) => o -> m -> Wayland p Outbox
 forwardAndDrop obj msg = do
   forwarded <- forwardMessage obj msg
   dropped <- dropObject msg obj.wlid
@@ -544,6 +544,7 @@ applyContentUpdate env surface cu = do
 -- Interface Implementations {{{
 -- Wl_display {{{
 instance Object Wl_display where
+  type IfaceOf Wl_display = Wl_display
   onEvent obj msg@(Event_wl_display_delete_id dId) = do
     env <- getConnectionEnv
     case mkWlObjectID dId of
@@ -575,6 +576,7 @@ instance Object Wl_display where
 
 -- Wl_callback {{{
 instance Object Wl_callback where
+  type IfaceOf Wl_callback = Wl_callback
   onEvent obj msg@(Event_wl_callback_done _) = do
     dropped <- dropObject msg obj.wlid
     atomically $ writeTVar obj.done True
@@ -585,6 +587,7 @@ instance Object Wl_callback where
 
 -- Wl_registry {{{
 instance Object Wl_registry where
+  type IfaceOf Wl_registry = Wl_registry
   onEvent obj msg@(Event_wl_registry_global name interface version) = do
     env <- getConnectionEnv
     atomicModifyIORef' env.globals $ \m -> (Map.insert name (interface, version) m, ())
@@ -620,6 +623,7 @@ instance Object Wl_registry where
 
 -- Wl_compositor {{{
 instance Object Wl_compositor where
+  type IfaceOf Wl_compositor = Wl_compositor
   onRequest obj msg@(Request_wl_compositor_create_surface wlid) = do
     wl_surface <- do
       role <- newIORef $ SurfaceRole ()
@@ -661,6 +665,7 @@ instance Object Wl_compositor where
 
 -- Wl_shm_pool {{{
 instance Object Wl_shm_pool where
+  type IfaceOf Wl_shm_pool = Wl_shm_pool
   onRequest pool msg@(Request_wl_shm_pool_create_buffer bufId offset width height stride format) = do
     atomicModifyIORef' pool.references $ \x -> (x + 1, ())
     registerObject
@@ -695,6 +700,7 @@ instance Global Wl_shm where
   global i = Wl_shm i <$> newIORef []
 
 instance Object Wl_shm where
+  type IfaceOf Wl_shm = Wl_shm
   onRequest shm msg@(Request_wl_shm_create_pool poolId fd size) = do
     sizeRef <- newIORef size
     ptrRef <- newIORef =<< mapShmPool fd size
@@ -712,6 +718,7 @@ instance Object Wl_shm where
 
 -- Wl_buffer {{{
 instance Object Wl_buffer where
+  type IfaceOf Wl_buffer = Wl_buffer
   onRequest buffer msg@Request_wl_buffer_destroy =
     forwardAndDrop buffer msg
 
@@ -724,6 +731,7 @@ instance Object Wl_buffer where
 
 -- Wl_data_offer {{{
 instance Object Wl_data_offer where
+  type IfaceOf Wl_data_offer = Wl_data_offer
   onRequest offer msg@(Request_wl_data_offer_accept _ mimetype) = do
     atomicModifyIORef' offer.acceptedMimetypes $ \ms -> (mimetype : ms, ())
     forwardMessage offer msg
@@ -766,6 +774,7 @@ destroyHandedOver msg source = do
     else pure mempty
 
 instance Object Wl_data_source where
+  type IfaceOf Wl_data_source = Wl_data_source
   onRequest source msg@(Request_wl_data_source_offer mimetype) = do
     atomicModifyIORef' source.sourceOfferedMimetypes $ \ms -> (mimetype : ms, ())
     forwardMessage source msg
@@ -808,6 +817,7 @@ instance Object Wl_data_source where
 
 -- Wl_data_device {{{
 instance Object Wl_data_device where
+  type IfaceOf Wl_data_device = Wl_data_device
   onRequest device msg@(Request_wl_data_device_start_drag source origin icon grabSerial) = do
     let dnd = Dnd{source, origin, icon, grabSerial}
     onClient $ do
@@ -866,6 +876,7 @@ instance Object Wl_data_device where
 
 -- Wl_data_device_manager {{{
 instance Object Wl_data_device_manager where
+  type IfaceOf Wl_data_device_manager = Wl_data_device_manager
   onRequest mgr msg@(Request_wl_data_device_manager_create_data_source sourceId) = do
     sourceOfferedMimetypes <- newIORef []
     sourceActions <- newIORef noDndAction
@@ -891,19 +902,22 @@ instance Object Wl_data_device_manager where
 -- }}}
 
 -- Wl_shell {{{
-instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Object Wl_shell
+instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Object Wl_shell where
+  type IfaceOf Wl_shell = Wl_shell
 
 instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Global Wl_shell
 
 -- }}}
 
 -- Wl_shell_surface {{{
-instance (Unsatisfiable (Text "wl_shell_surface is deprecated and not implemented. Use xdg_surface from xdg-shell instead.")) => Object Wl_shell_surface
+instance (Unsatisfiable (Text "wl_shell_surface is deprecated and not implemented. Use xdg_surface from xdg-shell instead.")) => Object Wl_shell_surface where
+  type IfaceOf Wl_shell_surface = Wl_shell_surface
 
 -- }}}
 
 -- Wl_surface {{{
 instance Object Wl_surface where
+  type IfaceOf Wl_surface = Wl_surface
   onRequest surface msg@Request_wl_surface_destroy{} =
     forwardAndDrop surface msg
   onRequest surface msg@(Request_wl_surface_attach bufferId x y) = do
@@ -968,6 +982,7 @@ instance Object Wl_surface where
 
 -- Wl_seat {{{
 instance Object Wl_seat where
+  type IfaceOf Wl_seat = Wl_seat
   onRequest seat msg@(Request_wl_seat_get_pointer wlid) = do
     registerObject msg Wl_pointer{wlid}
     forwardMessage seat msg
@@ -988,6 +1003,7 @@ instance Object Wl_seat where
 
 -- Wl_pointer {{{
 instance Object Wl_pointer where
+  type IfaceOf Wl_pointer = Wl_pointer
   onRequest obj msg@Request_wl_pointer_set_cursor{} = do
     stub obj msg
     forwardMessage obj msg
@@ -1014,6 +1030,7 @@ instance Object Wl_pointer where
 -- Wl_keyboard {{{
 
 instance Object Wl_keyboard where
+  type IfaceOf Wl_keyboard = Wl_keyboard
   onRequest obj msg@Request_wl_keyboard_release{} =
     forwardAndDrop obj msg
 
@@ -1031,6 +1048,7 @@ instance Object Wl_keyboard where
 
 -- Wl_touch {{{
 instance Object Wl_touch where
+  type IfaceOf Wl_touch = Wl_touch
   onRequest obj msg@Request_wl_touch_release{} =
     forwardAndDrop obj msg
 
@@ -1059,6 +1077,7 @@ instance Global Wl_output where
     pure Wl_output{..}
 
 instance Object Wl_output where
+  type IfaceOf Wl_output = Wl_output
   onRequest obj msg@Request_wl_output_release{} =
     forwardAndDrop obj msg
 
@@ -1090,6 +1109,7 @@ instance Object Wl_output where
 
 -- Wl_region {{{
 instance Object Wl_region where
+  type IfaceOf Wl_region = Wl_region
   onRequest obj msg@Request_wl_region_destroy{} =
     forwardAndDrop obj msg
   onRequest obj msg@(Request_wl_region_add x y w h) = do
@@ -1105,6 +1125,7 @@ instance Object Wl_region where
 
 -- Wl_subcompositor {{{
 instance Object Wl_subcompositor where
+  type IfaceOf Wl_subcompositor = Wl_subcompositor
   onRequest subcompositor msg@Request_wl_subcompositor_destroy =
     forwardAndDrop subcompositor msg
   onRequest subcompositor msg@(Request_wl_subcompositor_get_subsurface subsurfaceId surfaceId parentId) = do
@@ -1128,6 +1149,7 @@ instance Object Wl_subcompositor where
 
 -- Wl_subsurface {{{
 instance Object Wl_subsurface where
+  type IfaceOf Wl_subsurface = Wl_subsurface
   onRequest subsurface msg@Request_wl_subsurface_destroy = do
     surfaceObj' <- getInterface subsurface.surface
     case surfaceObj' of
@@ -1190,6 +1212,7 @@ instance Object Wl_subsurface where
 
 -- Wl_fixes {{{
 instance Object Wl_fixes where
+  type IfaceOf Wl_fixes = Wl_fixes
   onRequest fixes msg@Request_wl_fixes_destroy{} =
     forwardAndDrop fixes msg
   onRequest fixes msg@(Request_wl_fixes_destroy_registry registry) = do
@@ -1214,13 +1237,13 @@ roundtrip = do
 -- **This function does not check if all global announcements have arrived**! You probably want to use `roundtrip` beforehand.
 -- That will make the server confirm when its done sending globals.
 -- Use `tryBindToInterface` for a version returning Maybe instead of throwing.
-bindToInterface :: forall i. (Global i) => Wl_registry -> Wayland Client i
+bindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => Wl_registry -> Wayland Client o
 bindToInterface registry =
   tryBindToInterface @i registry
     >>= maybe (throwIO . MissingGlobal $ getInterfaceName (Proxy @i)) pure
 
 -- | Like `bindToInterface`. But returns 'Nothing' if the global isn't advertised.
-tryBindToInterface :: forall i. (Global i) => Wl_registry -> Wayland Client (Maybe i)
+tryBindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => Wl_registry -> Wayland Client (Maybe o)
 tryBindToInterface registry = do
   let targetIface = getInterfaceName (Proxy @i)
   logInfo $ "binding to " <> show targetIface

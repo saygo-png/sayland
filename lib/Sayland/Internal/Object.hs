@@ -45,7 +45,7 @@ withNewObjectID send = do
 -- The peer can only answer (and destroy the object, like a @wl_callback@) once the message reached it, so the object must still be there.
 newObject ::
   (Object parent, Object child, KnownPerspective p, IDRange p) =>
-  parent -> (TObjectID child -> Outgoing p parent) -> Wayland p child
+  parent -> (TObjectID (IfaceOf child) -> Outgoing p (IfaceOf parent)) -> Wayland p child
 newObject parent mkMsg = withNewObjectID $ \i -> do
   let oid = TObjectID (toAnyObjectID i)
   outbox <- emitMsg parent (mkMsg oid)
@@ -57,26 +57,26 @@ newObject parent mkMsg = withNewObjectID $ \i -> do
 -- | Apply a handler associated with a message and then send it. If the message is malformed
 -- i.e the handler throws t`ProtocolError`, this will throw t`InvalidMessage` and the message will NOT be sent.
 -- If necessary raw messages without state changes can be sent using the internal `sendMessage`
-sendMsg :: (KnownPerspective p, Object i) => i -> Outgoing p i -> Wayland p ()
+sendMsg :: (KnownPerspective p, Object o) => o -> Outgoing p (IfaceOf o) -> Wayland p ()
 sendMsg i m = emitMsg i m >>= sendOutbox
 
 -- | Apply the handler of a message this side sends and return the resulting t`Outbox`
 -- This function throws t`InvalidMessage`s if a handler throws t`ProtocolError`.
-emitMsg :: (KnownPerspective p, Object i) => i -> Outgoing p i -> Wayland p Outbox
+emitMsg :: (KnownPerspective p, Object o) => o -> Outgoing p (IfaceOf o) -> Wayland p Outbox
 emitMsg i m = applyOutgoing i m `catchW` \(e :: ProtocolError) -> throwIO $ InvalidMessage e
 
 -- Alias of `applyIncoming` for name consistency.
-receiveMsg :: (Object i, KnownPerspective p) => i -> Incoming p i -> Wayland p Outbox
+receiveMsg :: (Object o, KnownPerspective p) => o -> Incoming p (IfaceOf o) -> Wayland p Outbox
 receiveMsg = applyIncoming
 
--- | Get an Interface using its id.
-getInterface :: (Typeable i) => TObjectID i -> Wayland p (Maybe i)
+-- | Get the object with an ID.
+getInterface :: (Object o) => TObjectID (IfaceOf o) -> Wayland p (Maybe o)
 getInterface (TObjectID oid) = do
   env <- getConnectionEnv
   (proxyInterface <=< Map.lookup oid) <$> readTVarIO env.objects
 
 -- | `getInterface` inside a transaction, given the connection the object belongs to.
-getInterfaceSTM :: (Typeable i) => ConnectionEnv p -> TObjectID i -> STM (Maybe i)
+getInterfaceSTM :: (Object o) => ConnectionEnv p -> TObjectID (IfaceOf o) -> STM (Maybe o)
 getInterfaceSTM env (TObjectID oid) = (proxyInterface <=< Map.lookup oid) <$> readTVar env.objects
 
 -- | Cast provided interface into proxied type.

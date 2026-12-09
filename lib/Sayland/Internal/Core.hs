@@ -42,7 +42,7 @@ instance ToObjectID (TObjectID a) where
   toObjectID = coerce
 
 -- forces UndecidableInstances and OVERLAPPABLE x_x
-instance {-# OVERLAPPABLE #-} (Interface o) => ToObjectID o where
+instance {-# OVERLAPPABLE #-} (Object o) => ToObjectID o where
   toObjectID o = toObjectID o.wlid
 
 -- | The Wayland monad. Allows easy access to the Wayland environment state without threading repetitive arguments.
@@ -53,11 +53,11 @@ type Wayland p = ReaderT (WaylandEnv p) IO
 newtype GlobalName = GlobalName Word32
   deriving newtype (Show, Eq, Ord, Num, Enum)
 
--- | An interface a compositor advertises as a global, which clients bind with @wl_registry.bind@.
-class (Object i) => Global i where
-  -- | Construct the object bound to this ID. The default suits interfaces whose only field is @wlid@.
-  global :: TObjectID i -> IO i
-  default global :: (Coercible (TObjectID i) i) => TObjectID i -> IO i
+-- | An object of an interface a compositor advertises as a global, which clients bind with @wl_registry.bind@.
+class (Object o) => Global o where
+  -- | Construct the object bound to this ID. The default suits objects whose only field is @wlid@.
+  global :: TObjectID (IfaceOf o) -> IO o
+  default global :: (Coercible (TObjectID (IfaceOf o)) o) => TObjectID (IfaceOf o) -> IO o
   global = pure . coerce
 
 -- | Incoming message to Client/Server's object
@@ -76,24 +76,27 @@ type family Outgoing p i where
   Outgoing Client i = Request i -- Clients send requests.
   Outgoing Server i = Event i -- Servers send events.
 
--- | An interface that can be used as an object. In other words, the implementation of an interface.
-class (Interface i) => Object i where
+-- | An object of an interface, i.e. the implementation of an interface and the state it keeps.
+class (Interface (IfaceOf o), Typeable o, HasField "wlid" o (TObjectID (IfaceOf o))) => Object o where
+  -- | The interface this object implements. Every interface has at most one object type.
+  type IfaceOf o = (r :: Type) | r -> o
+
   -- | Effect of a request on local state. Returns the messages it wants to send in t`Outbox`. Runs on the sender and the receiver.
-  onRequest :: i -> Request i -> Wayland p Outbox
+  onRequest :: o -> Request (IfaceOf o) -> Wayland p Outbox
 
   -- | Effect of an event on local state. Returns the  messages it wants to send in t`Outbox`. Runs on the sender and the receiver.
-  onEvent :: i -> Event i -> Wayland p Outbox
+  onEvent :: o -> Event (IfaceOf o) -> Wayland p Outbox
 
 -- | Resolves which handler a message reaches, given the perspective it arrives from.
 class KnownPerspective (p :: Perspective) where
   -- | Route an incoming message to 'onEvent' on a client, 'onRequest' on a server.
-  applyIncoming :: (Object i) => i -> Incoming p i -> Wayland p Outbox
+  applyIncoming :: (Object o) => o -> Incoming p (IfaceOf o) -> Wayland p Outbox
 
   -- | Route an outgoing message to 'onRequest' on a client, 'onEvent' on a server.
-  applyOutgoing :: (Object i) => i -> Outgoing p i -> Wayland p Outbox
+  applyOutgoing :: (Object o) => o -> Outgoing p (IfaceOf o) -> Wayland p Outbox
 
-  -- | Typeclass bs. Bring the 'Message' instance of the messages this side receives for @i@ into scope.
-  withIncoming :: (Object i) => i -> ((Message (Incoming p i)) => Wayland p r) -> Wayland p r
+  -- | Typeclass bs. Bring the 'Message' instance of the messages this side receives for @o@ into scope.
+  withIncoming :: (Object o) => o -> ((Message (Incoming p (IfaceOf o))) => Wayland p r) -> Wayland p r
 
   -- | An ID this side allocated, as an `AnyObjectID`.
   toAnyObjectID :: ObjectID p -> AnyObjectID
@@ -124,15 +127,14 @@ data EventHandler p where
   -- | Event Handler that fires after the implemented handling of an event
   HandleAfter :: (Typeable m, Message m) => (AnyObjectID -> m -> Wayland p ()) -> EventHandler p
 
--- | Class defining an Interface as a collection of events and requests which has a t'TObjectID', version and name.
--- This does not include implementations of events and requests which are supplied by `Interface`.
+-- | Class defining an Interface as a named collection of events and requests.
+-- This does not include implementations of events and requests which are supplied by `Object`.
 class
   ( Message (Event a)
   , Message (Request a)
-  , HasField "wlid" a (TObjectID a)
   , Typeable a
   ) =>
-  Interface a
+  Interface (a :: Type)
   where
   -- | The events of the interface, sent by the server.
   type Event a = r | r -> a
@@ -344,15 +346,15 @@ data ConnectionError
 -- Avoid using this function if possible. Instead implement an interface fully or ditch it.
 -- Partial interfaces are worse than an unimplemented one because they have inconsistent behaviour.
 -- Use this instead of just `pass` or only forwarding as it warns at compile time and logs at runtime.
-stub :: (Message m, HasField "wlid" i (TObjectID i)) => i -> m -> Wayland p ()
+stub :: (Message m, Object o) => o -> m -> Wayland p ()
 stub obj msg = logWarn $ "unimplemented " <> showMessage (toObjectID obj.wlid) msg
 
 -- | Placeholder for a message which are not implemented and not planned to be due to being deprecated.
-stubDeprecated :: (Message m, HasField "wlid" i (TObjectID i)) => i -> m -> Wayland p ()
+stubDeprecated :: (Message m, Object o) => o -> m -> Wayland p ()
 stubDeprecated obj msg = logInfo $ "unimplemented (deprecated): " <> showMessage (toObjectID obj.wlid) msg
 
 -- | Put a message in the outbox as the sender. Returns an empty t`Outbox` if called from a receiving side.
-forwardMessage :: (Message m, HasField "wlid" i (TObjectID i)) => i -> m -> Wayland p Outbox
+forwardMessage :: (Message m, Object o) => o -> m -> Wayland p Outbox
 forwardMessage i m = do
   me <- getPerspective
   pure $ if sender m == me then outgoingMessage m i.wlid else mempty

@@ -60,6 +60,10 @@ removeAllWorkspaces group = readTVar group.groupWorkspaces >>= traverse_ (remove
 removeFromAllGroups :: Ext_workspace_handle_v1 -> STM ()
 removeFromAllGroups workspace = readTVar workspace.workspaceGroups >>= traverse_ (`removeFromGroup` workspace)
 
+-- }}}
+
+$(loadProtocolFile wlFormatter "xml-protocols/ext-workspace-v1.xml")
+
 -- | Look up the workspace an event refers to. Only the compositor checks it exists,
 -- a client can receive an event referring to a workspace it already destroyed.
 getWorkspace :: (Message m) => m -> TObjectID Ext_workspace_handle_v1 -> Wayland p (Maybe Ext_workspace_handle_v1)
@@ -70,16 +74,13 @@ getWorkspace msg workspaceId = do
     $ protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|ext_workspace_group_handle_v1: workspace does not exist|]
   pure workspace
 
--- }}}
-
-$(loadProtocolFile wlFormatter "xml-protocols/ext-workspace-v1.xml")
-
 -- Implementations {{{
 -- Ext_workspace_manager_v1 {{{
 instance Global Ext_workspace_manager_v1 where
   global i = Ext_workspace_manager_v1 i <$> newTVarIO False
 
 instance Object Ext_workspace_manager_v1 where
+  type IfaceOf Ext_workspace_manager_v1 = Ext_workspace_manager_v1
   onRequest manager msg = do
     stopped <- atomically $ case msg of
       Request_ext_workspace_manager_v1_commit -> readTVar manager.stopped
@@ -112,6 +113,7 @@ instance Object Ext_workspace_manager_v1 where
 
 -- Ext_workspace_group_handle_v1 {{{
 instance Object Ext_workspace_group_handle_v1 where
+  type IfaceOf Ext_workspace_group_handle_v1 = Ext_workspace_group_handle_v1
   onRequest group msg@Request_ext_workspace_group_handle_v1_create_workspace{} =
     forwardMessage group msg
   onRequest group msg@Request_ext_workspace_group_handle_v1_destroy = do
@@ -143,6 +145,7 @@ instance Object Ext_workspace_group_handle_v1 where
 
 -- Ext_workspace_handle_v1 {{{
 instance Object Ext_workspace_handle_v1 where
+  type IfaceOf Ext_workspace_handle_v1 = Ext_workspace_handle_v1
   onRequest workspace msg@Request_ext_workspace_handle_v1_destroy = do
     atomically $ writeTVar workspace.alive False >> removeFromAllGroups workspace
     forwardAndDrop workspace msg

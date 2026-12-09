@@ -84,6 +84,7 @@ $(loadProtocolFile wlFormatter "xml-protocols/linux-dmabuf-v1.xml")
 -- Implementations {{{
 -- Zwp_linux_dmabuf_v1 {{{
 instance Object Zwp_linux_dmabuf_v1 where
+  type IfaceOf Zwp_linux_dmabuf_v1 = Zwp_linux_dmabuf_v1
   onRequest dmabuf msg@Request_zwp_linux_dmabuf_v1_destroy =
     forwardAndDrop dmabuf msg
   onRequest dmabuf msg@(Request_zwp_linux_dmabuf_v1_create_params paramsId) = do
@@ -109,6 +110,7 @@ instance Object Zwp_linux_dmabuf_v1 where
 
 -- Zwp_linux_buffer_params_v1 {{{
 instance Object Zwp_linux_buffer_params_v1 where
+  type IfaceOf Zwp_linux_buffer_params_v1 = Zwp_linux_buffer_params_v1
   onRequest params msg@Request_zwp_linux_buffer_params_v1_destroy =
     forwardAndDrop params msg
   onRequest params msg@(Request_zwp_linux_buffer_params_v1_add dmabufFd dmabufPlaneIdx dmabufOffset dmabufStride modifier_hi modifier_lo) = do
@@ -141,6 +143,7 @@ instance Object Zwp_linux_buffer_params_v1 where
 
 -- Zwp_linux_dmabuf_feedback_v1 {{{
 instance Object Zwp_linux_dmabuf_feedback_v1 where
+  type IfaceOf Zwp_linux_dmabuf_feedback_v1 = Zwp_linux_dmabuf_feedback_v1
   onRequest feedback msg@Request_zwp_linux_dmabuf_feedback_v1_destroy =
     forwardAndDrop feedback msg
 

@@ -507,7 +507,7 @@ asCompositor s act =
     _ -> assertFailure $ "the compositor has " <> show (Map.size clients) <> " clients, not 1"
 
 -- | Get an object from the compositor from its only client.
-compositorObject :: (Typeable i) => Session -> TObjectID i -> IO (Maybe i)
+compositorObject :: (Object o) => Session -> TObjectID (IfaceOf o) -> IO (Maybe o)
 compositorObject s = asCompositor s . getInterface
 
 -- | The client's connection ends with a @wl_display.error@ about the display, with this code.

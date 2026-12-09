@@ -69,6 +69,7 @@ $(loadProtocolFile wlFormatter "xml-protocols/xdg-shell.xml")
 -- Xdg_wm_base {{{
 
 instance Object Xdg_wm_base where
+  type IfaceOf Xdg_wm_base = Xdg_wm_base
   onRequest wm_base msg@Request_xdg_wm_base_destroy =
     forwardAndDrop wm_base msg
   onRequest wm_base msg@(Request_xdg_wm_base_create_positioner positionerId) = do
@@ -96,6 +97,7 @@ instance Object Xdg_wm_base where
 -- Xdg_positioner {{{
 
 instance Object Xdg_positioner where
+  type IfaceOf Xdg_positioner = Xdg_positioner
   onRequest positioner msg@Request_xdg_positioner_destroy =
     forwardAndDrop positioner msg
   onRequest positioner msg = do
@@ -124,6 +126,7 @@ instance Object Xdg_positioner where
 -- Xdg_surface {{{
 
 instance Object Xdg_surface where
+  type IfaceOf Xdg_surface = Xdg_surface
   onRequest xdg_surface msg@Request_xdg_surface_destroy = do
     roleAlive <-
       readIORef xdg_surface.xdgRole >>= \case
@@ -174,6 +177,7 @@ instance Object Xdg_surface where
 -- Xdg_toplevel {{{
 
 instance Object Xdg_toplevel where
+  type IfaceOf Xdg_toplevel = Xdg_toplevel
   onRequest toplevel msg@Request_xdg_toplevel_destroy =
     forwardAndDrop toplevel msg
   onRequest toplevel msg = do
@@ -194,6 +198,7 @@ instance Object Xdg_toplevel where
 -- Xdg_popup {{{
 
 instance Object Xdg_popup where
+  type IfaceOf Xdg_popup = Xdg_popup
   onRequest popup msg@Request_xdg_popup_destroy =
     forwardAndDrop popup msg
   onRequest popup msg = do

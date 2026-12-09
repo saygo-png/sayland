@@ -49,6 +49,7 @@ $(loadProtocolFile wlFormatter "xml-protocols/fifo-v1.xml")
 -- Implementations {{{
 -- Wp_fifo_manager_v1 {{{
 instance Object Wp_fifo_manager_v1 where
+  type IfaceOf Wp_fifo_manager_v1 = Wp_fifo_manager_v1
   onRequest manager msg@Request_wp_fifo_manager_v1_destroy =
     forwardAndDrop manager msg
   onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surfaceId) = do
@@ -70,6 +71,7 @@ instance Object Wp_fifo_manager_v1 where
 
 -- Wp_fifo_v1 {{{
 instance Object Wp_fifo_v1 where
+  type IfaceOf Wp_fifo_v1 = Wp_fifo_v1
   onRequest fifo msg@Request_wp_fifo_v1_set_barrier = do
     getInterface fifo.fifoSurface >>= \case
       Just surface -> do
