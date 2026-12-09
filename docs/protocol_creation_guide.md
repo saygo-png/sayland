@@ -4,60 +4,74 @@ This doc explains how to implement a protocol (such as wayland-core, xdg-shell, 
 
 Let's assume your protocol is [Fifo Protocol](https://wayland.app/protocols/fifo-v1) in `xml-protocols/fifo-v1.xml`.
 
-First we create a public api re-export module in `lib/Sayland/Protocols/Fifo.hs` which can be as simple as:
+A protocol is three modules:
+
+- `Sayland.Internal.Protocols.Fifo.Generated` holds everything generated from the XML.
+- `Sayland.Internal.Protocols.Fifo` holds the hand-written objects that implement the interfaces.
+- `Sayland.Protocols.Fifo` is the public API, which re-exports both, in a section each.
+
+## The generated module
+
+Create `lib/Sayland/Internal/Protocols/Fifo/Generated.hs`. It only splices the protocol in:
 
 ```hs
--- | Description: Implementation of @wayland-protocols/staging/fifo-v1@.
-module Sayland.Protocols.Fifo (module Sayland.Internal.Protocols.Fifo) where
-
-import Sayland.Internal.Protocols.Fifo
-```
-
-You can add `hiding` here to hide internal functions specific to a protocol.
-For most protocol implementations you want to export the whole thing.
-
-Second we create an internal module in `lib/Sayland/Internal/Protocols/Fifo.hs`.
-This file contains the actual implementation. Having 2 modules allows us to control public vs internal APIs.
-
-Add some necessary language extensions and a haddock pragma which makes it so docs are placed on the public module:
-
-```hs
-{-# LANGUAGE FunctionalDependencies #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
-{-# OPTIONS_HADDOCK not-home #-}
-```
 
-Import necessary Sayland modules and generate enums:
+-- | Description: Generated from @xml-protocols\/fifo-v1.xml@.
+module Sayland.Internal.Protocols.Fifo.Generated (module Sayland.Internal.Protocols.Fifo.Generated) where
 
-```hs
 import Sayland.Internal.Codegen
 import Sayland.Internal.Core
-import Sayland.Internal.Object
-import Sayland.Internal.Protocols.Wayland -- you might not need to import this one, it depends on the protocol.
+import Sayland.Internal.Prelude
+import Sayland.Internal.Protocols.Wayland.Generated -- fifo refers to wl_surface.
 
-$(loadProtocolFileEnums "xml-protocols/fifo-v1.xml")
+$(generateProtocol "xml-protocols/fifo-v1.xml")
 ```
 
-Next, define interface data types following the given protocol.
-Here `Wp_fifo_manager_v1` does not have any fields listed, but every interface carries a wlid.
+For each interface this generates its enums (`Enum_wp_fifo_v1_error`), its messages (`Request_wp_fifo_v1`,
+`Event_wp_fifo_v1`), and an empty type named after it (`Wp_fifo_v1`) with an `Interface` instance.
+Those types are what IDs refer to: `TObjectID Wp_fifo_v1`.
+It also generates the list of the protocol's globals (`Globals_fifo_v1`).
+If the protocol refers to interfaces of another protocol, import that protocol's generated module.
+
+To read what the splice generates, run `cabal run unrollTH`.
+
+## The implementation module
+
+Create `lib/Sayland/Internal/Protocols/Fifo.hs`. This is where the hand-written code goes:
+
+```hs
+{-# LANGUAGE TypeFamilies #-}
+{-# OPTIONS_HADDOCK not-home #-}
+
+-- | Description: Internals of Sayland.Protocols.Fifo
+module Sayland.Internal.Protocols.Fifo (module Sayland.Internal.Protocols.Fifo) where
+
+import Sayland.Internal.Core
+import Sayland.Internal.Object
+import Sayland.Internal.Prelude
+import Sayland.Internal.Protocols.Fifo.Generated
+import Sayland.Internal.Protocols.Wayland -- for the WlSurface object
+import Sayland.Internal.Protocols.Wayland.Generated -- for the Wl_surface interface
+```
+
+Define an object for every interface: a record named in CamelCase, holding its ID and any state it keeps.
+`Wp_fifo_manager_v1` has no state, but every object carries a `wlid`.
 It's also a Wayland global, because it has no creation requests. It's what a client binds to to access other interfaces defined in the protocol.
 
-The type `Wp_fifo_v1` is derived from the signature for its creation request `wp_fifo_manager_v1::get_fifo` defined in the xml.
+The fields of `WpFifoV1` come from the signature of its creation request `wp_fifo_manager_v1::get_fifo` defined in the xml.
 A nice way to view these signatures is using [wayland.app](https://wayland.app/protocols/fifo-v1#wp_fifo_manager_v1:request:get_fifo).
 It formats them like this: `get_fifo(id: new_id<wp_fifo_v1>, surface: object<wl_surface>)`
 We translate `new_id<wp_fifo_v1>` to `TObjectID Wp_fifo_v1`, and `surface: object<wl_surface>` to `TObjectID Wl_surface`.
 
 ```hs
-newtype Wp_fifo_manager_v1 = Wp_fifo_manager_v1 {wlid :: TObjectID Wp_fifo_manager_v1}
-data Wp_fifo_v1 = Wp_fifo_v1 {wlid :: TObjectID Wp_fifo_v1, fifoSurface :: TObjectID Wl_surface}
-```
+-- Objects {{{
+newtype WpFifoManagerV1 = WpFifoManagerV1 {wlid :: TObjectID Wp_fifo_manager_v1}
 
-After defining interfaces, we load the rest of the protocol (mostly `Event_*` and `Request_*` data types):
+data WpFifoV1 = WpFifoV1 {wlid :: TObjectID Wp_fifo_v1, fifoSurface :: TObjectID Wl_surface}
 
-```hs
--- wlFormatter can be found in Sayland.Internal.Codegen
-$(loadProtocolFile wlFormatter "xml-protocols/fifo-v1.xml")
+-- }}}
 ```
 
 A protocol can add state to `wl_surface` without core knowing about it.
@@ -66,22 +80,25 @@ The fifo barrier belongs to the surface, so it is kept in the surface's extensio
 ```hs
 newtype FifoBarrier = FifoBarrier (TVar Bool)
 
-fifoBarrier :: Wl_surface -> STM (TVar Bool)
+fifoBarrier :: WlSurface -> STM (TVar Bool)
 fifoBarrier surface = (\(FifoBarrier up) -> up) <$> surfaceExtension surface (FifoBarrier <$> newTVar False)
 ```
 
-Implement an `Object` instance for all your interface data types:
-You can find more details on how to do this in the [implementing objects guide](./implementing_objects.md)
+Implement an `Object` instance for all your objects, with `IfaceOf` naming the interface each one implements.
+You can find more details on how to do this in the [implementing objects guide](./implementing_objects.md).
+A global also needs a `Global` instance. Its default suits objects whose only field is `wlid`:
 
 ```hs
-instance Object Wp_fifo_manager_v1 where
-  onRequest manager msg@Request_wp_fifo_manager_v1_destroy = do
-    forwardMessage manager msg
-    dropObject manager.wlid
+instance Global WpFifoManagerV1
+
+instance Object WpFifoManagerV1 where
+  type IfaceOf WpFifoManagerV1 = Wp_fifo_manager_v1
+  onRequest manager msg@Request_wp_fifo_manager_v1_destroy =
+    forwardAndDrop manager msg
   onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surfaceId) = do
     getInterface surfaceId >>= \case
       Just _ -> do
-        registerObject msg Wp_fifo_v1{wlid = fifoId, fifoSurface = surfaceId}
+        registerObject msg WpFifoV1{wlid = fifoId, fifoSurface = surfaceId}
         forwardMessage manager msg
       Nothing ->
         let errTxt = wlTextLossy $ "wp_fifo_manager_v1.get_fifo: surface `" <> T.show surfaceId <> "` does not exist"
@@ -95,14 +112,15 @@ A request that is part of the next content update adds to the surface's pending 
 return `True`. A constraint says how it treats a desync and a sync content update:
 
 ```hs
-instance Object Wp_fifo_v1 where
+instance Object WpFifoV1 where
+  type IfaceOf WpFifoV1 = Wp_fifo_v1
   onRequest fifo msg@Request_wp_fifo_v1_set_barrier = do
     getInterface fifo.fifoSurface >>= \case
       Just surface -> do
         barrier <- atomically $ fifoBarrier surface
         atomicModifyIORef' surface.pendingState $ \cu -> (cu{cuOnApply = cu.cuOnApply <> [writeTVar barrier True]}, ())
         forwardMessage fifo msg
-      Nothing -> protocolViolation Recoverable msg fifo Enum_wp_fifo_v1_error_surface_destroyed "set_barrier: the associated surface no longer exists"
+      Nothing -> mempty <$ protocolViolation Recoverable msg fifo Enum_wp_fifo_v1_error_surface_destroyed "set_barrier: the associated surface no longer exists"
   onRequest fifo msg@Request_wp_fifo_v1_wait_barrier = do
     getInterface fifo.fifoSurface >>= \case
       Just surface -> do
@@ -114,18 +132,43 @@ instance Object Wp_fifo_v1 where
                 }
         atomicModifyIORef' surface.pendingState $ \cu -> (cu{cuConstraints = cu.cuConstraints <> [waitForBarrier]}, ())
         forwardMessage fifo msg
-      Nothing -> protocolViolation Recoverable msg fifo Enum_wp_fifo_v1_error_surface_destroyed "wait_barrier: the associated surface no longer exists"
-  onRequest fifo msg@Request_wp_fifo_v1_destroy = do
-    forwardMessage fifo msg
-    dropObject fifo.wlid
+      Nothing -> mempty <$ protocolViolation Recoverable msg fifo Enum_wp_fifo_v1_error_surface_destroyed "wait_barrier: the associated surface no longer exists"
+  onRequest fifo msg@Request_wp_fifo_v1_destroy =
+    forwardAndDrop fifo msg
 
   onEvent _ = \case {}
 ```
 
-And finally generate tables:
+And finally define the table of globals a compositor should advertise for this protocol, from the generated list:
 
 ```hs
-$(generateTables wlFormatter "xml-protocols/fifo-v1.xml")
+-- | The implemented globals of the @fifo_v1@ protocol, to advertise and bind.
+fifo_v1Table :: ProtocolTable
+fifo_v1Table = globalTable Globals_fifo_v1
 ```
 
-The ordering here matters for what the template haskell splices can see, make sure it is correct.
+This doesn't compile until every global in the list has a `Global` instance.
+To leave one unimplemented, exclude it: ``globalTable (Globals_wayland `Without` Wl_shell)``.
+
+## The public module
+
+Create `lib/Sayland/Protocols/Fifo.hs`, which re-exports both modules, each under its own Haddock section:
+
+```hs
+-- | Description: Implementation of @wayland-protocols/staging/fifo-v1@.
+module Sayland.Protocols.Fifo (
+  -- * Implementation
+  module Sayland.Internal.Protocols.Fifo,
+
+  -- * Generated
+  module Sayland.Internal.Protocols.Fifo.Generated,
+) where
+
+import Sayland.Internal.Protocols.Fifo
+import Sayland.Internal.Protocols.Fifo.Generated
+```
+
+You can add `hiding` to the implementation import to hide internal functions specific to a protocol.
+For most protocol implementations you want to export the whole thing.
+
+Then add the three modules to `sayland.cabal`, the public module and the table to `Sayland.hs`.

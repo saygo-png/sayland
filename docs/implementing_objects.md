@@ -1,23 +1,31 @@
 # Implementing objects
 
-An `Object` represents a wayland interface that can be used as an object.
+An `Object` is the hand-written implementation of a Wayland interface, and the state it keeps.
+The interface itself, like `Wp_fifo_manager_v1`, is an empty type generated from the protocol's XML along with its
+messages. The object is a record of your own, named in CamelCase, like `WpFifoManagerV1`.
+`IfaceOf` says which interface an object implements, and every interface has at most one object.
 
 Here is an example object:
 
 ```hs
-instance Object Wp_fifo_manager_v1 where
+newtype WpFifoManagerV1 = WpFifoManagerV1 {wlid :: TObjectID Wp_fifo_manager_v1}
+
+instance Object WpFifoManagerV1 where
+  type IfaceOf WpFifoManagerV1 = Wp_fifo_manager_v1
   onRequest manager msg@Request_wp_fifo_manager_v1_destroy = do
     forwardMessage manager msg
     dropObject manager.wlid
   onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surfaceId) = do
     getInterface surfaceId >>= \case
       Just _ -> do
-        registerObject msg Wp_fifo_v1{wlid = fifoId, fifoSurface = surfaceId}
+        registerObject msg WpFifoV1{wlid = fifoId, fifoSurface = surfaceId}
         forwardMessage manager msg
       Nothing -> protocolErrorG Err_invalid_object $ "wp_fifo_manager_v1.get_fifo: surface `" <> fromString (show surfaceId) <> "` does not exist"
 
   onEvent _ = \case {}
 ```
+
+IDs always name the interface, as in `TObjectID Wl_surface`, and `getInterface` gives you the object behind one.
 
 Objects have two methods on them; `onRequest` and `onEvent`. The first runs on requests, the other on events.
 Requests and events are collectively called messages.
@@ -41,10 +49,12 @@ You can still use `protocolError` and `protocolErrorG` in this style.
 If you wish to not implement an interface write:
 
 ```hs
-instance (Unsatisfiable (Text "Your reason for not implementing")) => Object Wp_fifo_manager_v1
+instance (Unsatisfiable (Text "Your reason for not implementing")) => Object WpFifoManagerV1 where
+  type IfaceOf WpFifoManagerV1 = Wp_fifo_manager_v1
 ```
 
 This provides compile time errors for people who attempt to use this interface.
+If the interface is a global, declare the same instance for `Global`, and leave it out of the protocol's table using `Without`.
 Generally this should only be used for deprecated interfaces which aren't supposed to be used anymore.
 
 If you want to avoid implementing just some events or requests, use the `stub` function and `forwardMessage`.
@@ -52,7 +62,8 @@ Though this generally shouldn't be done as it makes the implementation partial.
 Either implement fully or don't in most cases.
 
 ```hs
-instance Object Xdg_popup where
+instance Object XdgPopup where
+  type IfaceOf XdgPopup = Xdg_popup
   onRequest obj msg@Request_xdg_popup_destroy = do
     stub obj msg
     forwardMessage obj msg
@@ -75,7 +86,7 @@ The exception here is `stub` as it already marks something as unfinished.
 
 ### Write Vim folds
 
-We divide protocols into interfaces and implementations using Vim fold markers. These are the comments like `-- Implementations {{{` and `-- }}}`.
+We divide protocol modules into objects and implementations using Vim fold markers. These are the comments like `-- Implementations {{{` and `-- }}}`.
 Look at existing protocols to see how to format and use them.
 
 ### Don't use Prelude
