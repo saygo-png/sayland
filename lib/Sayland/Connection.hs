@@ -59,7 +59,7 @@ handleIncomingClient env socket' = do
 serveClient :: Wayland Server () -> Wayland Server ()
 serveClient loop =
   loop `catchW` \(e :: ProtocolError) -> do
-    sendMsg (Wl_display wlDisplayId) (Event_wl_display_error (fromMaybe (coerce wlDisplayId) e.object) e.code (fromMaybe mempty e.message))
+    sendMsg (WlDisplay wlDisplayId) (Event_wl_display_error (fromMaybe (coerce wlDisplayId) e.object) e.code (fromMaybe mempty e.message))
     throwIO e
 
 -- | Handle communication between a server and a client in provided socket, works both on the server and the client.
@@ -226,7 +226,7 @@ newConnectionEnv connectionSocket interfaceTable eventHandlers onRecoverable log
   nextPeerID <- newIORef $ case toAnyObjectID (firstObjectID @p) of
     FromClient _ -> 0xff000000 -- This is a client, the first ID a server allocates.
     FromServer _ -> 2 -- This is a server, the first ID a client allocates after wl_display.
-  objects <- newTVarIO $ Map.singleton (toObjectID wlDisplayId) (SomeObject $ Wl_display wlDisplayId)
+  objects <- newTVarIO $ Map.singleton (toObjectID wlDisplayId) (SomeObject $ WlDisplay wlDisplayId)
   globals <- newIORef mempty
   fdQueue <- atomically newTQueue
   pure ConnectionEnv{..}

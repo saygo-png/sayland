@@ -21,23 +21,28 @@ import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland
 import Sayland.Wire
 
-$(loadProtocolFileEnums "xml-protocols/xdg-shell.xml")
+$(generateProtocol "xml-protocols/xdg-shell.xml")
 
--- Interfaces {{{
+-- Objects {{{
 
-newtype Xdg_wm_base = Xdg_wm_base {wlid :: TObjectID Xdg_wm_base}
+-- | The object implementing t'Xdg_wm_base'.
+newtype XdgWmBase = XdgWmBase {wlid :: TObjectID Xdg_wm_base}
 
--- TODO: xdgRole might be unnecessary, instead Wl_surface.role should be used.
-data Xdg_surface = Xdg_surface {wlid :: TObjectID Xdg_surface, wl_surface :: TObjectID Wl_surface, xdgRole :: IORef (Maybe XDGRole)}
+-- TODO: xdgRole might be unnecessary, instead WlSurface.role should be used.
 
-data Xdg_toplevel = Xdg_toplevel
+-- | The object implementing t'Xdg_surface'.
+data XdgSurface = XdgSurface {wlid :: TObjectID Xdg_surface, wl_surface :: TObjectID Wl_surface, xdgRole :: IORef (Maybe XDGRole)}
+
+-- | The object implementing t'Xdg_toplevel'.
+data XdgToplevel = XdgToplevel
   { toplevel_xdg_surface :: TObjectID Xdg_surface
   , wlid :: TObjectID Xdg_toplevel
   , size :: IORef (Int32, Int32)
   , parent :: IORef (Maybe (TObjectID Xdg_toplevel))
   }
 
-data Xdg_popup = Xdg_popup
+-- | The object implementing t'Xdg_popup'.
+data XdgPopup = XdgPopup
   { popup_xdg_surface :: TObjectID Xdg_surface
   , wlid :: TObjectID Xdg_popup
   , parent :: Maybe (TObjectID Xdg_surface)
@@ -45,9 +50,10 @@ data Xdg_popup = Xdg_popup
   }
 
 -- | The role an t'Xdg_surface' was given.
-data XDGRole = XDGToplevel Xdg_toplevel | XDGPopup Xdg_popup
+data XDGRole = XDGToplevel XdgToplevel | XDGPopup XdgPopup
 
-data Xdg_positioner = Xdg_positioner {wlid :: TObjectID Xdg_positioner, state :: IORef PositionerState}
+-- | The object implementing t'Xdg_positioner'.
+data XdgPositioner = XdgPositioner {wlid :: TObjectID Xdg_positioner, state :: IORef PositionerState}
 
 -- | State tracking for t'Xdg_positioner'. 'Nothing' means the protocol default.
 data PositionerState = PositionerState
@@ -63,27 +69,25 @@ data PositionerState = PositionerState
 
 -- }}}
 
-$(loadProtocolFile wlFormatter "xml-protocols/xdg-shell.xml")
-
 -- Implementations {{{
--- Xdg_wm_base {{{
+-- XdgWmBase {{{
 
-instance Global Xdg_wm_base
+instance Global XdgWmBase
 
-instance Object Xdg_wm_base where
-  type IfaceOf Xdg_wm_base = Xdg_wm_base
+instance Object XdgWmBase where
+  type IfaceOf XdgWmBase = Xdg_wm_base
   onRequest wm_base msg@Request_xdg_wm_base_destroy =
     forwardAndDrop wm_base msg
   onRequest wm_base msg@(Request_xdg_wm_base_create_positioner positionerId) = do
     state <- newIORef $ PositionerState Nothing Nothing Nothing Nothing Nothing Nothing Nothing False Nothing
-    registerObject msg Xdg_positioner{wlid = positionerId, state}
+    registerObject msg XdgPositioner{wlid = positionerId, state}
     forwardMessage wm_base msg
   onRequest wm_base msg@(Request_xdg_wm_base_get_xdg_surface xdgSurfaceId surfaceId) = do
     getInterface surfaceId >>= \case
       Just _ -> do
         -- TODO there are 3 checks to be made beforehand.
         ref <- newIORef Nothing
-        registerObject msg Xdg_surface{wlid = xdgSurfaceId, wl_surface = surfaceId, xdgRole = ref}
+        registerObject msg XdgSurface{wlid = xdgSurfaceId, wl_surface = surfaceId, xdgRole = ref}
         forwardMessage wm_base msg
       Nothing -> protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|xdg_wm_base: get_xdg_surface called on a non-surface object|]
   onRequest wm_base msg@Request_xdg_wm_base_pong{} =
@@ -96,10 +100,10 @@ instance Object Xdg_wm_base where
 
 -- }}}
 
--- Xdg_positioner {{{
+-- XdgPositioner {{{
 
-instance Object Xdg_positioner where
-  type IfaceOf Xdg_positioner = Xdg_positioner
+instance Object XdgPositioner where
+  type IfaceOf XdgPositioner = Xdg_positioner
   onRequest positioner msg@Request_xdg_positioner_destroy =
     forwardAndDrop positioner msg
   onRequest positioner msg = do
@@ -125,10 +129,10 @@ instance Object Xdg_positioner where
 
 -- }}}
 
--- Xdg_surface {{{
+-- XdgSurface {{{
 
-instance Object Xdg_surface where
-  type IfaceOf Xdg_surface = Xdg_surface
+instance Object XdgSurface where
+  type IfaceOf XdgSurface = Xdg_surface
   onRequest xdg_surface msg@Request_xdg_surface_destroy = do
     roleAlive <-
       readIORef xdg_surface.xdgRole >>= \case
@@ -148,7 +152,7 @@ instance Object Xdg_surface where
       $ protocolViolation Unrecoverable msg xdg_surface Enum_xdg_surface_error_already_constructed [wl|surface already has a role|]
     size <- newIORef (0, 0)
     parent <- newIORef Nothing
-    let toplevelObject = Xdg_toplevel{wlid = toplevelId, toplevel_xdg_surface = xdg_surface.wlid, size, parent}
+    let toplevelObject = XdgToplevel{wlid = toplevelId, toplevel_xdg_surface = xdg_surface.wlid, size, parent}
     registerObject msg toplevelObject
     atomicWriteIORef xdg_surface.xdgRole $ Just $ XDGToplevel toplevelObject
     atomicWriteIORef surfaceObj.role $ SurfaceRole toplevelObject
@@ -158,7 +162,7 @@ instance Object Xdg_surface where
     SurfaceRole role <- readIORef surfaceObj.role
     unless (isJust (cast role :: Maybe ()))
       $ protocolViolation Unrecoverable msg xdg_surface Enum_xdg_surface_error_already_constructed [wl|xdg_surface: surface already has a role|]
-    let popupObject = Xdg_popup{wlid = popupId, parent = popupParent, positioner = popupPositioner, popup_xdg_surface = xdg_surface.wlid}
+    let popupObject = XdgPopup{wlid = popupId, parent = popupParent, positioner = popupPositioner, popup_xdg_surface = xdg_surface.wlid}
     registerObject msg popupObject
     atomicWriteIORef xdg_surface.xdgRole $ Just $ XDGPopup popupObject
     atomicWriteIORef surfaceObj.role $ SurfaceRole popupObject
@@ -176,10 +180,10 @@ instance Object Xdg_surface where
 
 -- }}}
 
--- Xdg_toplevel {{{
+-- XdgToplevel {{{
 
-instance Object Xdg_toplevel where
-  type IfaceOf Xdg_toplevel = Xdg_toplevel
+instance Object XdgToplevel where
+  type IfaceOf XdgToplevel = Xdg_toplevel
   onRequest toplevel msg@Request_xdg_toplevel_destroy =
     forwardAndDrop toplevel msg
   onRequest toplevel msg = do
@@ -197,10 +201,10 @@ instance Object Xdg_toplevel where
 
 -- }}}
 
--- Xdg_popup {{{
+-- XdgPopup {{{
 
-instance Object Xdg_popup where
-  type IfaceOf Xdg_popup = Xdg_popup
+instance Object XdgPopup where
+  type IfaceOf XdgPopup = Xdg_popup
   onRequest popup msg@Request_xdg_popup_destroy =
     forwardAndDrop popup msg
   onRequest popup msg = do

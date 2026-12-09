@@ -87,7 +87,7 @@ passesFd = withSession $ \s -> do
     compositorPool <- liftIO $ compositorObject s pool.wlid
     case compositorPool of
       Nothing -> liftIO $ assertFailure "the compositor has no wl_shm_pool"
-      Just (Wl_shm_pool{ptr}) -> do
+      Just (WlShmPool{ptr}) -> do
         mapped <- readIORef ptr
         liftIO $ peekArray size (castPtr mapped) >>= (@?= pixels)
 
@@ -355,7 +355,7 @@ rejectsSecondFifo = withSession $ \s -> do
       Nothing -> assertFailure $ "the connection ended with something else: " <> displayException ended
 
 -- | A fifo object for a surface, made on the compositor too.
-withFifo :: Session -> Wl_surface -> Wayland Client Wp_fifo_v1
+withFifo :: Session -> WlSurface -> Wayland Client WpFifoV1
 withFifo s surface = do
   manager <- bindToInterface @Wp_fifo_manager_v1 s.registry
   fifo <- newObject manager $ \i -> Request_wp_fifo_manager_v1_get_fifo i surface.wlid
@@ -363,7 +363,7 @@ withFifo s surface = do
   pure fifo
 
 -- | A surface with a subsurface, synchronized as subsurfaces start out, made on the compositor too.
-withSubsurface :: Session -> Wayland Client (Wl_surface, Wl_surface, Wl_subsurface)
+withSubsurface :: Session -> Wayland Client (WlSurface, WlSurface, WlSubsurface)
 withSubsurface s = do
   wl_compositor <- bindToInterface @Wl_compositor s.registry
   subcompositor <- bindToInterface @Wl_subcompositor s.registry
@@ -374,11 +374,11 @@ withSubsurface s = do
   pure (parent, child, subsurface)
 
 -- | The compositor's object for a surface the client made.
-onCompositor :: Session -> Wl_surface -> Wayland Client Wl_surface
+onCompositor :: Session -> WlSurface -> Wayland Client WlSurface
 onCompositor s surface = liftIO $ compositorObject s surface.wlid >>= maybe (assertFailure "the compositor has no wl_surface") pure
 
 -- | A surface's current state on the client and on the compositor, after a roundtrip.
-states :: Session -> Wl_surface -> Wayland Client (SurfaceState, SurfaceState)
+states :: Session -> WlSurface -> Wayland Client (SurfaceState, SurfaceState)
 states s surface = do
   roundtrip
   client <- readTVarIO surface.state
@@ -386,7 +386,7 @@ states s surface = do
   pure (client, compositor)
 
 -- | The buffer scale of a surface's current state on the client and on the compositor, after a roundtrip.
-scales :: Session -> Wl_surface -> Wayland Client (Int, Int)
+scales :: Session -> WlSurface -> Wayland Client (Int, Int)
 scales s surface = do
   roundtrip
   client <- (.sBufferScale) <$> readTVarIO surface.state
@@ -432,8 +432,8 @@ untilDisconnectedReturns = withCompositor $ \path compositor ->
 -- | A client connected to a compositor of its own, with the registry's globals already received.
 data Session = Session
   { compositor :: ServerEnv
-  , display :: Wl_display
-  , registry :: Wl_registry
+  , display :: WlDisplay
+  , registry :: WlRegistry
   , clientLoopEnded :: MVar SomeException
   -- ^ Filled when the client's event loop ends, which it only does with an exception.
   }

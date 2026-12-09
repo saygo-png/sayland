@@ -186,26 +186,22 @@ wlFormatter :: String -> String
 wlFormatter [] = []
 wlFormatter (x : xs) = toUpper x : xs
 
+-- | Generate everything a protocol file defines: for each interface its enums, an empty type named
+-- after it (like @Wl_surface@) with its `Interface` instance, and its @Request_*@ and @Event_*@ messages.
+-- Also the list of its globals, see `loadGlobals`.
+generateProtocol :: FilePath -> Q [Dec]
+generateProtocol path = do
+  protocol <- readProtocol path
+  interfaces <- concat <$> traverse (loadInterface wlFormatter) protocol.interfaces
+  globals <- loadGlobals wlFormatter protocol
+  pure $ interfaces <> globals
+
 -- | Parse and validate a protocol file, recompiling when it changes. An invalid protocol fails the splice.
 readProtocol :: FilePath -> Q Spec.Protocol
 readProtocol path = do
   addDependentFile path
   bytes <- runIO $ BS.readFile path
   either (\err -> fail $ "sayland: invalid protocol file " <> path <> ": " <> err) pure $ Spec.parseProtocol bytes
-
--- | Load the interfaces of a protocol file and the list of its globals (see `loadGlobals`), using formatter to format their type names.
-loadProtocolFile :: (String -> String) -> FilePath -> Q [Dec]
-loadProtocolFile formatter path = do
-  protocol <- readProtocol path
-  interfaces <- concat <$> traverse (loadInterface formatter) protocol.interfaces
-  globals <- loadGlobals formatter protocol
-  pure $ interfaces <> globals
-
--- | Load the enums of every interface in a protocol file. Splice it before the interface types, which can use the enums.
-loadProtocolFileEnums :: FilePath -> Q [Dec]
-loadProtocolFileEnums path = do
-  protocol <- readProtocol path
-  concat <$> traverse loadInterfaceEnums protocol.interfaces
 
 -- | Generate the list of a protocol's globals for `globalTable`, like
 -- @type Globals_fifo_v1 = '[Wp_fifo_manager_v1]@.
@@ -329,15 +325,13 @@ mkMessageInstances formatter interfaceName prefix2 events = do
   show' <- mkShow interfaceName "showMessage" prefix2 events
   pure [InstanceD Nothing [] (AppT (ConT ''Message) $ ConT . mkName $ prefix2 <> interfaceName) $ put' <> get' <> opc' <> show' <> sender']
 
--- | Create all definitions for a single interface: its message types, their `Message` instances, and its `Interface` instance.
+-- | Create all definitions for a single interface: its enums, its type, its message types, their `Message` instances, and its `Interface` instance.
 loadInterface :: (String -> String) -> Spec.Interface -> Q [Dec]
 loadInterface formatter int = do
-  iface <-
-    lookupTypeName (formatter int.name) >>= \case
-      Just n -> pure n
-      Nothing -> fail $ "sayland: protocol declares interface `" <> int.name <> "` but no type `" <> formatter int.name <> "` is in scope."
+  let iface = mkName $ formatter int.name
   docDecl iface (elemDoc int.description Nothing)
 
+  enums <- concat <$> traverse (mkEnum int.name) int.enums
   messages <-
     concat
       <$> sequence
@@ -359,11 +353,7 @@ loadInterface formatter int = do
         getInterfaceVersion _ = $version
         getInterfaceName _ = $wlName
       |]
-  pure $ messages <> interface
-
--- | Generate the enums of one interface, see `mkEnum`.
-loadInterfaceEnums :: Spec.Interface -> Q [Dec]
-loadInterfaceEnums int = concat <$> mapM (mkEnum int.name) int.enums
+  pure $ DataD [] iface [] Nothing [] [] : enums <> messages <> interface
 
 -- | Name of the type of an enum argument of the interface with the given name.
 -- @enum="iface.name"@ refers to another interface's enum.

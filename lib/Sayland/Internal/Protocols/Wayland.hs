@@ -39,15 +39,15 @@ import Sayland.Internal.Prelude
 import Sayland.Wire
 import System.Posix (setFdSize)
 
-$(loadProtocolFileEnums "xml-protocols/wayland.xml")
+$(generateProtocol "xml-protocols/wayland.xml")
 
 -- | Constant representing the t'Wl_display' ID which is always 1 in Wayland.
 wlDisplayId :: TObjectID Wl_display
 wlDisplayId = TObjectID . FromClient $ mkObjectID @Client @1
 
 -- | Get the t'Wl_display' object which always exists during a connection.
-getWlDisplay :: Wayland p Wl_display
-getWlDisplay = pure $ Wl_display wlDisplayId
+getWlDisplay :: Wayland p WlDisplay
+getWlDisplay = pure $ WlDisplay wlDisplayId
 
 -- | Pattern aliases for convenience. These are deemed "global" errors so they are used often.
 pattern Err_invalid_method, Err_implementation, Err_invalid_object, Err_no_memory :: Enum_wl_display_error
@@ -170,21 +170,28 @@ instance CommittedUpdate SyncContentUpdate where
 -- @SurfaceRole ()@ means the surface has no role.
 data SurfaceRole where SurfaceRole :: (Typeable a) => a -> SurfaceRole
 
--- Interfaces {{{
-newtype Wl_display = Wl_display {wlid :: TObjectID Wl_display}
+-- Objects {{{
 
-newtype Wl_registry = Wl_registry {wlid :: TObjectID Wl_registry}
+-- | The object implementing t'Wl_display'.
+newtype WlDisplay = WlDisplay {wlid :: TObjectID Wl_display}
 
-data Wl_callback = Wl_callback {wlid :: TObjectID Wl_callback, done :: TVar Bool}
+-- | The object implementing t'Wl_registry'.
+newtype WlRegistry = WlRegistry {wlid :: TObjectID Wl_registry}
 
-newtype Wl_compositor = Wl_compositor {wlid :: TObjectID Wl_compositor}
+-- | The object implementing t'Wl_callback'.
+data WlCallback = WlCallback {wlid :: TObjectID Wl_callback, done :: TVar Bool}
 
-data Wl_shm_pool = Wl_shm_pool {wlid :: TObjectID Wl_shm_pool, fd :: Fd, size :: IORef Int32, ptr :: IORef (Ptr ()), references :: IORef Int}
+-- | The object implementing t'Wl_compositor'.
+newtype WlCompositor = WlCompositor {wlid :: TObjectID Wl_compositor}
 
-data Wl_shm = Wl_shm {wlid :: TObjectID Wl_shm, formats :: IORef [Enum_wl_shm_format]}
+-- | The object implementing t'Wl_shm_pool'.
+data WlShmPool = WlShmPool {wlid :: TObjectID Wl_shm_pool, fd :: Fd, size :: IORef Int32, ptr :: IORef (Ptr ()), references :: IORef Int}
+
+-- | The object implementing t'Wl_shm'.
+data WlShm = WlShm {wlid :: TObjectID Wl_shm, formats :: IORef [Enum_wl_shm_format]}
 
 -- | Drop one reference to a shm pool, unmapping it once nothing (the pool object or its buffers) holds it.
-unmapShmPoolRef :: (MonadIO m) => Wl_shm_pool -> m ()
+unmapShmPoolRef :: (MonadIO m) => WlShmPool -> m ()
 unmapShmPoolRef pool = do
   refs <- atomicModifyIORef' pool.references $ \x -> (x - 1, x - 1)
   when (refs == 0) $ do
@@ -201,7 +208,7 @@ class BufferBackend a where
 data Buffer where Buffer :: (Typeable a, BufferBackend a) => a -> Buffer
 
 -- | A buffer in a t'Wl_shm_pool': where it starts in the pool, its stride and its pixel format.
-data ShmBuffer = ShmBuffer {offset :: Int32, stride :: Int32, pool :: Wl_shm_pool, format :: Enum_wl_shm_format}
+data ShmBuffer = ShmBuffer {offset :: Int32, stride :: Int32, pool :: WlShmPool, format :: Enum_wl_shm_format}
 
 instance BufferBackend ShmBuffer where
   releaseBuffer ShmBuffer{pool} = unmapShmPoolRef pool
@@ -209,7 +216,8 @@ instance BufferBackend ShmBuffer where
 instance BufferBackend () where
   releaseBuffer _ = pass
 
-data Wl_buffer = Wl_buffer
+-- | The object implementing t'Wl_buffer'.
+data WlBuffer = WlBuffer
   { wlid :: TObjectID Wl_buffer
   , buffer :: Buffer
   , width :: Int32
@@ -222,7 +230,8 @@ newtype DndIcon = DndIcon Dnd
 -- | A MIME type that data is offered in.
 type Mimetype = WlText
 
-data Wl_data_offer = Wl_data_offer
+-- | The object implementing t'Wl_data_offer'.
+data WlDataOffer = WlDataOffer
   { wlid :: TObjectID Wl_data_offer
   , acceptedMimetypes :: IORef [WlString]
   , offeredMimetypes :: IORef [Mimetype]
@@ -233,7 +242,8 @@ data Wl_data_offer = Wl_data_offer
   , selectedAction :: IORef Enum_wl_data_device_manager_dnd_action
   }
 
-data Wl_data_source = Wl_data_source
+-- | The object implementing t'Wl_data_source'.
+data WlDataSource = WlDataSource
   { wlid :: TObjectID Wl_data_source
   , sourceOfferedMimetypes :: IORef [Mimetype]
   , sourceActions :: IORef Enum_wl_data_device_manager_dnd_action
@@ -281,7 +291,8 @@ newtype SelectionClient = SelectionClient
   { offer :: Maybe (TObjectID Wl_data_offer)
   }
 
-data Wl_data_device = Wl_data_device
+-- | The object implementing t'Wl_data_device'.
+data WlDataDevice = WlDataDevice
   { wlid :: TObjectID Wl_data_device
   , sources :: IORef [TObjectID Wl_data_source]
   , offers :: IORef [TObjectID Wl_data_offer]
@@ -295,13 +306,17 @@ data Wl_data_device = Wl_data_device
   , seat :: TObjectID Wl_seat
   }
 
-newtype Wl_data_device_manager = Wl_data_device_manager {wlid :: TObjectID Wl_data_device_manager}
+-- | The object implementing t'Wl_data_device_manager'.
+newtype WlDataDeviceManager = WlDataDeviceManager {wlid :: TObjectID Wl_data_device_manager}
 
-newtype Wl_shell = Wl_shell {wlid :: TObjectID Wl_shell}
+-- | The object implementing t'Wl_shell'.
+newtype WlShell = WlShell {wlid :: TObjectID Wl_shell}
 
-newtype Wl_shell_surface = Wl_shell_surface {wlid :: TObjectID Wl_shell_surface}
+-- | The object implementing t'Wl_shell_surface'.
+newtype WlShellSurface = WlShellSurface {wlid :: TObjectID Wl_shell_surface}
 
-data Wl_region = Wl_region {wlid :: TObjectID Wl_region, included :: IORef [Rectangle], excluded :: IORef [Rectangle]}
+-- | The object implementing t'Wl_region'.
+data WlRegion = WlRegion {wlid :: TObjectID Wl_region, included :: IORef [Rectangle], excluded :: IORef [Rectangle]}
 
 -- | The stacking order of a surface's subsurfaces: those below the surface and those above it.
 data SubsurfaceStack = SubsurfaceStack
@@ -331,7 +346,8 @@ data SurfaceState = SurfaceState
   -- ^ The release callback of `sBuffer`, from @wl_surface.get_release@.
   }
 
-data Wl_surface = Wl_surface
+-- | The object implementing t'Wl_surface'.
+data WlSurface = WlSurface
   { wlid :: TObjectID Wl_surface
   , pendingState :: IORef ContentUpdate
   , role :: IORef SurfaceRole
@@ -343,7 +359,8 @@ data Wl_surface = Wl_surface
   , outputs :: IORef [TObjectID Wl_output]
   }
 
-data Wl_subsurface = Wl_subsurface
+-- | The object implementing t'Wl_subsurface'.
+data WlSubsurface = WlSubsurface
   { wlid :: TObjectID Wl_subsurface
   , surface :: TObjectID Wl_surface
   , parent :: TObjectID Wl_surface
@@ -351,13 +368,17 @@ data Wl_subsurface = Wl_subsurface
   , synchronized :: IORef Bool
   }
 
-newtype Wl_seat = Wl_seat {wlid :: TObjectID Wl_seat}
+-- | The object implementing t'Wl_seat'.
+newtype WlSeat = WlSeat {wlid :: TObjectID Wl_seat}
 
-newtype Wl_pointer = Wl_pointer {wlid :: TObjectID Wl_pointer}
+-- | The object implementing t'Wl_pointer'.
+newtype WlPointer = WlPointer {wlid :: TObjectID Wl_pointer}
 
-newtype Wl_keyboard = Wl_keyboard {wlid :: TObjectID Wl_keyboard}
+-- | The object implementing t'Wl_keyboard'.
+newtype WlKeyboard = WlKeyboard {wlid :: TObjectID Wl_keyboard}
 
-newtype Wl_touch = Wl_touch {wlid :: TObjectID Wl_touch}
+-- | The object implementing t'Wl_touch'.
+newtype WlTouch = WlTouch {wlid :: TObjectID Wl_touch}
 
 -- | A @wl_output.geometry@ event: the output's position, physical size, subpixel layout, make, model and transform.
 data OutputGeometry = OutputGeometry {outputPosition :: (Int32, Int32), outputSize :: (Int32, Int32), subpixel :: Enum_wl_output_subpixel, make :: WlText, model :: WlText, outputTransform :: Enum_wl_output_transform}
@@ -374,7 +395,8 @@ data OutputUpdate = OutputUpdate
   , updateDescription :: Maybe WlText
   }
 
-data Wl_output = Wl_output
+-- | The object implementing t'Wl_output'.
+data WlOutput = WlOutput
   { wlid :: TObjectID Wl_output
   , outputGeometry :: IORef OutputGeometry
   , outputMode :: IORef OutputMode
@@ -384,13 +406,13 @@ data Wl_output = Wl_output
   , outputUpdate :: IORef OutputUpdate
   }
 
-newtype Wl_subcompositor = Wl_subcompositor {wlid :: TObjectID Wl_subcompositor}
+-- | The object implementing t'Wl_subcompositor'.
+newtype WlSubcompositor = WlSubcompositor {wlid :: TObjectID Wl_subcompositor}
 
-newtype Wl_fixes = Wl_fixes {wlid :: TObjectID Wl_fixes}
+-- | The object implementing t'Wl_fixes'.
+newtype WlFixes = WlFixes {wlid :: TObjectID Wl_fixes}
 
 --- }}}
-
-$(loadProtocolFile wlFormatter "xml-protocols/wayland.xml")
 
 -- | Enter an object the message creates in this side's object map. An ID that is still in use is a protocol violation,
 -- and so is an ID from the peer that skips ahead of the next one it may use, as libwayland enforces.
@@ -453,7 +475,7 @@ mapShmPool fd size =
   liftIO $ mmap nullPtr (fromIntegral size) (protRead <> protWrite) (mkMmapFlags mapShared mempty) fd 0
 
 -- | The parent of a surface with a synchronized subsurface role, whose commits wait for the parent's.
-synchronizedParent :: Wl_surface -> Wayland p (Maybe Wl_surface)
+synchronizedParent :: WlSurface -> Wayland p (Maybe WlSurface)
 synchronizedParent surface = do
   SurfaceRole role <- readIORef surface.role
   case cast role of
@@ -464,7 +486,7 @@ synchronizedParent surface = do
         Just subsurface -> readIORef subsurface.synchronized >>= bool (pure Nothing) (getInterface subsurface.parent)
 
 -- | Apply content updates waiting in a surface queue if the constraints hold.
-flushContentUpdates :: ConnectionEnv p -> Wl_surface -> STM ()
+flushContentUpdates :: ConnectionEnv p -> WlSurface -> STM ()
 flushContentUpdates env surface =
   readTVar surface.queue >>= \case
     Seq.Empty -> pass
@@ -485,7 +507,7 @@ updateReady update = do
 
 -- | The state of type @a@ another protocol keeps for a surface, like FIFO's barrier.
 -- Adds the state if it doesn't already exist. If you only wish to lookup use `lookupSurfaceExtension`
-surfaceExtension :: forall a. (Typeable a) => Wl_surface -> STM a -> STM a
+surfaceExtension :: forall a. (Typeable a) => WlSurface -> STM a -> STM a
 surfaceExtension surface new =
   lookupSurfaceExtension surface >>= \case
     Just extension -> pure extension
@@ -496,13 +518,13 @@ surfaceExtension surface new =
       pure extension
 
 -- | The state of type @a@ another protocol keeps for a surface, if it made any.
-lookupSurfaceExtension :: forall a. (Typeable a) => Wl_surface -> STM (Maybe a)
+lookupSurfaceExtension :: forall a. (Typeable a) => WlSurface -> STM (Maybe a)
 lookupSurfaceExtension surface = do
   let key = typeRep $ Proxy @a
   (fromDynamic <=< Map.lookup key) <$> readTVar surface.extensions
 
 -- | Get the last committed subsurface stack.
-lastCommittedStack :: Wl_surface -> STM SubsurfaceStack
+lastCommittedStack :: WlSurface -> STM SubsurfaceStack
 lastCommittedStack surface = do
   current <- (.sSubsurfaces) <$> readTVar surface.state
   queued <- readTVar surface.queue
@@ -511,12 +533,12 @@ lastCommittedStack surface = do
   fromMaybe current latestUpdate & pure
 
 -- | Take the frame callbacks of a surface's state.
-takeFrameCallbacks :: Wl_surface -> STM [TObjectID Wl_callback]
+takeFrameCallbacks :: WlSurface -> STM [TObjectID Wl_callback]
 takeFrameCallbacks surface = stateTVar surface.state $ \s -> (s.sCallbacks, s{sCallbacks = []})
 
 -- | Apply a committed content update to the current state of its surface, then the sync content updates it depends on.
 -- All in one transaction, so the surface and its subsurfaces change together.
-applyContentUpdate :: ConnectionEnv p -> Wl_surface -> ContentUpdate -> STM ()
+applyContentUpdate :: ConnectionEnv p -> WlSurface -> ContentUpdate -> STM ()
 applyContentUpdate env surface cu = do
   objects <- readTVar env.objects
   -- A frame callback is dropped once it is done, so the ones still in the object map are not done yet.
@@ -542,9 +564,9 @@ applyContentUpdate env surface cu = do
     getInterfaceSTM env childId >>= traverse_ (\subsurface -> applyContentUpdate env subsurface child)
 
 -- Interface Implementations {{{
--- Wl_display {{{
-instance Object Wl_display where
-  type IfaceOf Wl_display = Wl_display
+-- WlDisplay {{{
+instance Object WlDisplay where
+  type IfaceOf WlDisplay = Wl_display
   onEvent obj msg@(Event_wl_display_delete_id dId) = do
     env <- getConnectionEnv
     case mkWlObjectID dId of
@@ -557,13 +579,13 @@ instance Object Wl_display where
     onClient err
     forwardMessage obj msg
   onRequest obj msg@(Request_wl_display_sync callbackId) = do
-    callbackObj <- Wl_callback callbackId <$> newTVarIO False
+    callbackObj <- WlCallback callbackId <$> newTVarIO False
     registerObject msg callbackObj
     done <- onServer . emitMsg callbackObj $ Event_wl_callback_done 0
     forwarded <- forwardMessage obj msg
     pure $ done <> forwarded
   onRequest obj msg@(Request_wl_display_get_registry registryId) = do
-    let registryObj = Wl_registry registryId
+    let registryObj = WlRegistry registryId
     registerObject msg registryObj
     let advertise = do
           env <- getConnectionEnv
@@ -574,9 +596,9 @@ instance Object Wl_display where
 
 -- }}}
 
--- Wl_callback {{{
-instance Object Wl_callback where
-  type IfaceOf Wl_callback = Wl_callback
+-- WlCallback {{{
+instance Object WlCallback where
+  type IfaceOf WlCallback = Wl_callback
   onEvent obj msg@(Event_wl_callback_done _) = do
     dropped <- dropObject msg obj.wlid
     atomically $ writeTVar obj.done True
@@ -585,9 +607,9 @@ instance Object Wl_callback where
 
 -- }}}
 
--- Wl_registry {{{
-instance Object Wl_registry where
-  type IfaceOf Wl_registry = Wl_registry
+-- WlRegistry {{{
+instance Object WlRegistry where
+  type IfaceOf WlRegistry = Wl_registry
   onEvent obj msg@(Event_wl_registry_global name interface version) = do
     env <- getConnectionEnv
     atomicModifyIORef' env.globals $ \m -> (Map.insert name (interface, version) m, ())
@@ -621,11 +643,11 @@ instance Object Wl_registry where
 
 -- }}}
 
--- Wl_compositor {{{
-instance Global Wl_compositor
+-- WlCompositor {{{
+instance Global WlCompositor
 
-instance Object Wl_compositor where
-  type IfaceOf Wl_compositor = Wl_compositor
+instance Object WlCompositor where
+  type IfaceOf WlCompositor = Wl_compositor
   onRequest obj msg@(Request_wl_compositor_create_surface wlid) = do
     wl_surface <- do
       role <- newIORef $ SurfaceRole ()
@@ -648,14 +670,14 @@ instance Object Wl_compositor where
             , sSubsurfaces = SubsurfaceStack{above = Seq.empty, below = Seq.empty}
             , sBufferRelease = Nothing
             }
-      pure Wl_surface{..}
+      pure WlSurface{..}
     registerObject msg wl_surface
     forwardMessage obj msg
   onRequest obj msg@(Request_wl_compositor_create_region wlid) = do
     wl_regionObj <- do
       included <- newIORef []
       excluded <- newIORef []
-      pure Wl_region{..}
+      pure WlRegion{..}
     registerObject msg wl_regionObj
     forwardMessage obj msg
   onRequest obj msg@Request_wl_compositor_release =
@@ -665,14 +687,14 @@ instance Object Wl_compositor where
 
 -- }}}
 
--- Wl_shm_pool {{{
-instance Object Wl_shm_pool where
-  type IfaceOf Wl_shm_pool = Wl_shm_pool
+-- WlShmPool {{{
+instance Object WlShmPool where
+  type IfaceOf WlShmPool = Wl_shm_pool
   onRequest pool msg@(Request_wl_shm_pool_create_buffer bufId offset width height stride format) = do
     atomicModifyIORef' pool.references $ \x -> (x + 1, ())
     registerObject
       msg
-      Wl_buffer
+      WlBuffer
         { wlid = bufId
         , width
         , height
@@ -697,17 +719,17 @@ instance Object Wl_shm_pool where
 
 -- }}}
 
--- Wl_shm {{{
-instance Global Wl_shm where
-  global i = Wl_shm i <$> newIORef []
+-- WlShm {{{
+instance Global WlShm where
+  global i = WlShm i <$> newIORef []
 
-instance Object Wl_shm where
-  type IfaceOf Wl_shm = Wl_shm
+instance Object WlShm where
+  type IfaceOf WlShm = Wl_shm
   onRequest shm msg@(Request_wl_shm_create_pool poolId fd size) = do
     sizeRef <- newIORef size
     ptrRef <- newIORef =<< mapShmPool fd size
     references <- newIORef 1
-    registerObject msg Wl_shm_pool{wlid = poolId, fd, size = sizeRef, ptr = ptrRef, references}
+    registerObject msg WlShmPool{wlid = poolId, fd, size = sizeRef, ptr = ptrRef, references}
     forwardMessage shm msg
   onRequest shm msg@Request_wl_shm_release =
     forwardAndDrop shm msg
@@ -718,22 +740,22 @@ instance Object Wl_shm where
 
 -- }}}
 
--- Wl_buffer {{{
-instance Object Wl_buffer where
-  type IfaceOf Wl_buffer = Wl_buffer
+-- WlBuffer {{{
+instance Object WlBuffer where
+  type IfaceOf WlBuffer = Wl_buffer
   onRequest buffer msg@Request_wl_buffer_destroy =
     forwardAndDrop buffer msg
 
-  onEvent buffer@Wl_buffer{buffer = Buffer backend} msg@Event_wl_buffer_release = do
+  onEvent buffer@WlBuffer{buffer = Buffer backend} msg@Event_wl_buffer_release = do
     -- Only the compositor owns the backend resources.
     onServer $ releaseBuffer backend
     forwardMessage buffer msg
 
 -- }}}
 
--- Wl_data_offer {{{
-instance Object Wl_data_offer where
-  type IfaceOf Wl_data_offer = Wl_data_offer
+-- WlDataOffer {{{
+instance Object WlDataOffer where
+  type IfaceOf WlDataOffer = Wl_data_offer
   onRequest offer msg@(Request_wl_data_offer_accept _ mimetype) = do
     atomicModifyIORef' offer.acceptedMimetypes $ \ms -> (mimetype : ms, ())
     forwardMessage offer msg
@@ -760,7 +782,7 @@ instance Object Wl_data_offer where
 
 -- }}}
 
--- Wl_data_source {{{
+-- WlDataSource {{{
 
 -- | Hand a data source over to sayland, which destroys it once the compositor is done with it.
 handSourceOver :: Maybe (TObjectID Wl_data_source) -> Wayland Client ()
@@ -768,15 +790,15 @@ handSourceOver = traverse_ $ getInterface >=> traverse_ (\source -> atomically $
 
 -- | Destroy a source the client handed over, now that the compositor is done with it (the given event). Sayland owns
 -- it, so this is the source's only destroy.
-destroyHandedOver :: (Message m) => m -> Wl_data_source -> Wayland Client Outbox
+destroyHandedOver :: (Message m) => m -> WlDataSource -> Wayland Client Outbox
 destroyHandedOver msg source = do
   handed <- readTVarIO source.ownedByCompositor
   if handed
     then (outgoingMessage Request_wl_data_source_destroy source.wlid <>) <$> dropObject msg source.wlid
     else pure mempty
 
-instance Object Wl_data_source where
-  type IfaceOf Wl_data_source = Wl_data_source
+instance Object WlDataSource where
+  type IfaceOf WlDataSource = Wl_data_source
   onRequest source msg@(Request_wl_data_source_offer mimetype) = do
     atomicModifyIORef' source.sourceOfferedMimetypes $ \ms -> (mimetype : ms, ())
     forwardMessage source msg
@@ -817,9 +839,9 @@ instance Object Wl_data_source where
 
 -- }}}
 
--- Wl_data_device {{{
-instance Object Wl_data_device where
-  type IfaceOf Wl_data_device = Wl_data_device
+-- WlDataDevice {{{
+instance Object WlDataDevice where
+  type IfaceOf WlDataDevice = Wl_data_device
   onRequest device msg@(Request_wl_data_device_start_drag source origin icon grabSerial) = do
     let dnd = Dnd{source, origin, icon, grabSerial}
     onClient $ do
@@ -854,7 +876,7 @@ instance Object Wl_data_device where
     offerActions <- newIORef noDndAction
     selectedAction <- newIORef noDndAction
     offerPreferredAction <- newIORef noDndAction
-    registerObject msg Wl_data_offer{wlid = offerId, offer_data_device = device.wlid, ..}
+    registerObject msg WlDataOffer{wlid = offerId, offer_data_device = device.wlid, ..}
     forwardMessage device msg
   onEvent device msg@(Event_wl_data_device_enter enterSerial target x y offer) = do
     tryTakeMVar_ device.dndClient
@@ -876,18 +898,18 @@ instance Object Wl_data_device where
 
 -- }}}
 
--- Wl_data_device_manager {{{
-instance Global Wl_data_device_manager
+-- WlDataDeviceManager {{{
+instance Global WlDataDeviceManager
 
-instance Object Wl_data_device_manager where
-  type IfaceOf Wl_data_device_manager = Wl_data_device_manager
+instance Object WlDataDeviceManager where
+  type IfaceOf WlDataDeviceManager = Wl_data_device_manager
   onRequest mgr msg@(Request_wl_data_device_manager_create_data_source sourceId) = do
     sourceOfferedMimetypes <- newIORef []
     sourceActions <- newIORef noDndAction
     sourceSelectedAction <- newIORef noDndAction
     sourceTargetMimetype <- newIORef Nothing
     ownedByCompositor <- newTVarIO False
-    registerObject msg Wl_data_source{wlid = sourceId, ..}
+    registerObject msg WlDataSource{wlid = sourceId, ..}
     forwardMessage mgr msg
   onRequest mgr msg@(Request_wl_data_device_manager_get_data_device deviceId seat) = do
     sources <- newIORef []
@@ -896,7 +918,7 @@ instance Object Wl_data_device_manager where
     dndClient <- newEmptyMVar
     selection <- newEmptyMVar
     selectionClient <- newEmptyMVar
-    registerObject msg Wl_data_device{wlid = deviceId, ..}
+    registerObject msg WlDataDevice{wlid = deviceId, ..}
     forwardMessage mgr msg
   onRequest mgr msg@Request_wl_data_device_manager_release =
     forwardAndDrop mgr msg
@@ -905,23 +927,23 @@ instance Object Wl_data_device_manager where
 
 -- }}}
 
--- Wl_shell {{{
-instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Object Wl_shell where
-  type IfaceOf Wl_shell = Wl_shell
+-- WlShell {{{
+instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Object WlShell where
+  type IfaceOf WlShell = Wl_shell
 
-instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Global Wl_shell
-
--- }}}
-
--- Wl_shell_surface {{{
-instance (Unsatisfiable (Text "wl_shell_surface is deprecated and not implemented. Use xdg_surface from xdg-shell instead.")) => Object Wl_shell_surface where
-  type IfaceOf Wl_shell_surface = Wl_shell_surface
+instance (Unsatisfiable (Text "wl_shell is deprecated and not implemented. Use xdg_wm_base from xdg-shell instead.")) => Global WlShell
 
 -- }}}
 
--- Wl_surface {{{
-instance Object Wl_surface where
-  type IfaceOf Wl_surface = Wl_surface
+-- WlShellSurface {{{
+instance (Unsatisfiable (Text "wl_shell_surface is deprecated and not implemented. Use xdg_surface from xdg-shell instead.")) => Object WlShellSurface where
+  type IfaceOf WlShellSurface = Wl_shell_surface
+
+-- }}}
+
+-- WlSurface {{{
+instance Object WlSurface where
+  type IfaceOf WlSurface = Wl_surface
   onRequest surface msg@Request_wl_surface_destroy{} =
     forwardAndDrop surface msg
   onRequest surface msg@(Request_wl_surface_attach bufferId x y) = do
@@ -933,7 +955,7 @@ instance Object Wl_surface where
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_frame cb) = do
     done <- newTVarIO False
-    registerObject msg Wl_callback{wlid = cb, done}
+    registerObject msg WlCallback{wlid = cb, done}
     atomicModifyIORef' surface.pendingState $ \s -> (s{cuFrameCallbacks = cb : s.cuFrameCallbacks}, ())
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_set_opaque_region region) = do
@@ -956,7 +978,7 @@ instance Object Wl_surface where
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_get_release release) = do
     done <- newTVarIO False
-    registerObject msg Wl_callback{wlid = release, done}
+    registerObject msg WlCallback{wlid = release, done}
     atomicModifyIORef' surface.pendingState $ \s -> (s{cuBufferRelease = Just release}, ())
     forwardMessage surface msg
   onRequest surface msg@Request_wl_surface_commit{} = do
@@ -984,19 +1006,19 @@ instance Object Wl_surface where
 
 -- }}}
 
--- Wl_seat {{{
-instance Global Wl_seat
+-- WlSeat {{{
+instance Global WlSeat
 
-instance Object Wl_seat where
-  type IfaceOf Wl_seat = Wl_seat
+instance Object WlSeat where
+  type IfaceOf WlSeat = Wl_seat
   onRequest seat msg@(Request_wl_seat_get_pointer wlid) = do
-    registerObject msg Wl_pointer{wlid}
+    registerObject msg WlPointer{wlid}
     forwardMessage seat msg
   onRequest seat msg@(Request_wl_seat_get_keyboard wlid) = do
-    registerObject msg Wl_keyboard{wlid}
+    registerObject msg WlKeyboard{wlid}
     forwardMessage seat msg
   onRequest seat msg@(Request_wl_seat_get_touch wlid) = do
-    registerObject msg Wl_touch{wlid}
+    registerObject msg WlTouch{wlid}
     forwardMessage seat msg
   onRequest seat msg@Request_wl_seat_release{} =
     forwardAndDrop seat msg
@@ -1007,9 +1029,9 @@ instance Object Wl_seat where
 
 -- }}}
 
--- Wl_pointer {{{
-instance Object Wl_pointer where
-  type IfaceOf Wl_pointer = Wl_pointer
+-- WlPointer {{{
+instance Object WlPointer where
+  type IfaceOf WlPointer = Wl_pointer
   onRequest obj msg@Request_wl_pointer_set_cursor{} = do
     stub obj msg
     forwardMessage obj msg
@@ -1033,10 +1055,10 @@ instance Object Wl_pointer where
 
 -- }}}
 
--- Wl_keyboard {{{
+-- WlKeyboard {{{
 
-instance Object Wl_keyboard where
-  type IfaceOf Wl_keyboard = Wl_keyboard
+instance Object WlKeyboard where
+  type IfaceOf WlKeyboard = Wl_keyboard
   onRequest obj msg@Request_wl_keyboard_release{} =
     forwardAndDrop obj msg
 
@@ -1052,9 +1074,9 @@ instance Object Wl_keyboard where
 
 -- }}}
 
--- Wl_touch {{{
-instance Object Wl_touch where
-  type IfaceOf Wl_touch = Wl_touch
+-- WlTouch {{{
+instance Object WlTouch where
+  type IfaceOf WlTouch = Wl_touch
   onRequest obj msg@Request_wl_touch_release{} =
     forwardAndDrop obj msg
 
@@ -1071,8 +1093,8 @@ instance Object Wl_touch where
 
 -- }}}
 
--- Wl_output {{{
-instance Global Wl_output where
+-- WlOutput {{{
+instance Global WlOutput where
   global wlid = do
     outputGeometry <- newIORef OutputGeometry{outputPosition = (0, 0), outputSize = (0, 0), subpixel = Enum_wl_output_subpixel_horizontal_rgb, make = mempty, model = mempty, outputTransform = Enum_wl_output_transform_normal}
     outputMode <- newIORef OutputMode{outputFlags = Enum_wl_output_mode{mode_current = False, mode_preferred = False}, modeWidth = 0, modeHeight = 0, modeRefresh = 0}
@@ -1080,10 +1102,10 @@ instance Global Wl_output where
     outputName <- newIORef mempty
     outputDescription <- newIORef mempty
     outputUpdate <- newIORef $ OutputUpdate Nothing Nothing Nothing Nothing Nothing
-    pure Wl_output{..}
+    pure WlOutput{..}
 
-instance Object Wl_output where
-  type IfaceOf Wl_output = Wl_output
+instance Object WlOutput where
+  type IfaceOf WlOutput = Wl_output
   onRequest obj msg@Request_wl_output_release{} =
     forwardAndDrop obj msg
 
@@ -1113,9 +1135,9 @@ instance Object Wl_output where
 
 -- }}}
 
--- Wl_region {{{
-instance Object Wl_region where
-  type IfaceOf Wl_region = Wl_region
+-- WlRegion {{{
+instance Object WlRegion where
+  type IfaceOf WlRegion = Wl_region
   onRequest obj msg@Request_wl_region_destroy{} =
     forwardAndDrop obj msg
   onRequest obj msg@(Request_wl_region_add x y w h) = do
@@ -1129,11 +1151,11 @@ instance Object Wl_region where
 
 -- }}}
 
--- Wl_subcompositor {{{
-instance Global Wl_subcompositor
+-- WlSubcompositor {{{
+instance Global WlSubcompositor
 
-instance Object Wl_subcompositor where
-  type IfaceOf Wl_subcompositor = Wl_subcompositor
+instance Object WlSubcompositor where
+  type IfaceOf WlSubcompositor = Wl_subcompositor
   onRequest subcompositor msg@Request_wl_subcompositor_destroy =
     forwardAndDrop subcompositor msg
   onRequest subcompositor msg@(Request_wl_subcompositor_get_subsurface subsurfaceId surfaceId parentId) = do
@@ -1147,7 +1169,7 @@ instance Object Wl_subcompositor where
       Nothing -> protocolViolation Unrecoverable msg subcompositor Enum_wl_subcompositor_error_bad_surface [wl|surface already has a role assigned|]
     position <- newIORef (0, 0)
     synchronized <- newIORef True
-    registerObject msg Wl_subsurface{wlid = subsurfaceId, surface = surfaceId, parent = parentId, position, synchronized}
+    registerObject msg WlSubsurface{wlid = subsurfaceId, surface = surfaceId, parent = parentId, position, synchronized}
     atomicWriteIORef surface.role $ SurfaceRole subsurfaceId
     forwardMessage subcompositor msg
 
@@ -1155,9 +1177,9 @@ instance Object Wl_subcompositor where
 
 -- }}}
 
--- Wl_subsurface {{{
-instance Object Wl_subsurface where
-  type IfaceOf Wl_subsurface = Wl_subsurface
+-- WlSubsurface {{{
+instance Object WlSubsurface where
+  type IfaceOf WlSubsurface = Wl_subsurface
   onRequest subsurface msg@Request_wl_subsurface_destroy = do
     surfaceObj' <- getInterface subsurface.surface
     case surfaceObj' of
@@ -1218,11 +1240,11 @@ instance Object Wl_subsurface where
 
 -- }}}
 
--- Wl_fixes {{{
-instance Global Wl_fixes
+-- WlFixes {{{
+instance Global WlFixes
 
-instance Object Wl_fixes where
-  type IfaceOf Wl_fixes = Wl_fixes
+instance Object WlFixes where
+  type IfaceOf WlFixes = Wl_fixes
   onRequest fixes msg@Request_wl_fixes_destroy{} =
     forwardAndDrop fixes msg
   onRequest fixes msg@(Request_wl_fixes_destroy_registry registry) = do
@@ -1240,20 +1262,20 @@ instance Object Wl_fixes where
 -- The event loop must be running in another thread, as it delivers the reply.
 roundtrip :: Wayland Client ()
 roundtrip = do
-  callback <- newObject (Wl_display wlDisplayId) Request_wl_display_sync
+  callback <- newObject (WlDisplay wlDisplayId) Request_wl_display_sync
   atomically $ readTVar callback.done >>= check
 
--- | Bind the first advertised global of an interface. Throws t'MissingGlobal' if the global isn't advertised.
+-- | Bind the first advertised global of an interface, like @bindToInterface \@Wl_seat@. Throws t'MissingGlobal' if the global isn't advertised.
 -- **This function does not check if all global announcements have arrived**! You probably want to use `roundtrip` beforehand.
 -- That will make the server confirm when its done sending globals.
 -- Use `tryBindToInterface` for a version returning Maybe instead of throwing.
-bindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => Wl_registry -> Wayland Client o
+bindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => WlRegistry -> Wayland Client o
 bindToInterface registry =
   tryBindToInterface @i registry
     >>= maybe (throwIO . MissingGlobal $ getInterfaceName (Proxy @i)) pure
 
 -- | Like `bindToInterface`. But returns 'Nothing' if the global isn't advertised.
-tryBindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => Wl_registry -> Wayland Client (Maybe o)
+tryBindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => WlRegistry -> Wayland Client (Maybe o)
 tryBindToInterface registry = do
   let targetIface = getInterfaceName (Proxy @i)
   logInfo $ "binding to " <> show targetIface
@@ -1274,6 +1296,6 @@ tryBindToInterface registry = do
 
 -- | The implemented globals of the @wayland@ protocol, to advertise and bind.
 waylandTable :: ProtocolTable
-waylandTable = globalTable (type (Globals_wayland `Without` Wl_shell))
+waylandTable = globalTable (Globals_wayland `Without` Wl_shell)
 
 -- vim: foldmethod=marker

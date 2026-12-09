@@ -109,6 +109,7 @@ type family Outgoing p i where
   Outgoing Server i = Event i -- Servers send events.
 
 -- | An object of an interface, i.e. the implementation of an interface and the state it keeps.
+-- The interface is generated from the protocol, the object is written by hand.
 class (Interface (IfaceOf o), Typeable o, HasField "wlid" o (TObjectID (IfaceOf o))) => Object o where
   -- | The interface this object implements. Every interface has at most one object type.
   type IfaceOf o = (r :: Type) | r -> o
@@ -160,6 +161,7 @@ data EventHandler p where
   HandleAfter :: (Typeable m, Message m) => (AnyObjectID -> m -> Wayland p ()) -> EventHandler p
 
 -- | Class defining an Interface as a named collection of events and requests.
+-- Generated from the protocol, for an empty type named after the interface, like @Wl_surface@.
 -- This does not include implementations of events and requests which are supplied by `Object`.
 class
   ( Message (Event a)

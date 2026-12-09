@@ -18,12 +18,15 @@ import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland
 import Sayland.Wire
 
-$(loadProtocolFileEnums "xml-protocols/fifo-v1.xml")
+$(generateProtocol "xml-protocols/fifo-v1.xml")
 
--- Interfaces {{{
-newtype Wp_fifo_manager_v1 = Wp_fifo_manager_v1 {wlid :: TObjectID Wp_fifo_manager_v1}
+-- Objects {{{
 
-data Wp_fifo_v1 = Wp_fifo_v1 {wlid :: TObjectID Wp_fifo_v1, fifoSurface :: TObjectID Wl_surface}
+-- | The object implementing t'Wp_fifo_manager_v1'.
+newtype WpFifoManagerV1 = WpFifoManagerV1 {wlid :: TObjectID Wp_fifo_manager_v1}
+
+-- | The object implementing t'Wp_fifo_v1'.
+data WpFifoV1 = WpFifoV1 {wlid :: TObjectID Wp_fifo_v1, fifoSurface :: TObjectID Wl_surface}
 
 -- }}}
 
@@ -32,36 +35,34 @@ newtype FifoBarrier = FifoBarrier (TVar Bool)
 
 -- | Whether the surface's fifo barrier is up.
 -- If it doesn't exist yet, its created with a down state.
-fifoBarrier :: Wl_surface -> STM (TVar Bool)
+fifoBarrier :: WlSurface -> STM (TVar Bool)
 fifoBarrier surface = (\(FifoBarrier up) -> up) <$> surfaceExtension surface (FifoBarrier <$> newTVar False)
 
 -- | Lower a surface's fifo barrier, then apply the content updates that waited for it.
 --
 -- A compositor offering fifo should call it after each latching deadline for the surfaces it presents. For a surface it does
 -- not present, like a hidden one, it can call it at any time, as @wait_barrier@ allows.
-clearFifoBarrier :: ConnectionEnv p -> Wl_surface -> STM ()
+clearFifoBarrier :: ConnectionEnv p -> WlSurface -> STM ()
 clearFifoBarrier env surface = do
   lookupSurfaceExtension surface >>= traverse_ (\(FifoBarrier up) -> writeTVar up False)
   flushContentUpdates env surface
 
-$(loadProtocolFile wlFormatter "xml-protocols/fifo-v1.xml")
-
 -- Implementations {{{
--- Wp_fifo_manager_v1 {{{
-instance Global Wp_fifo_manager_v1
+-- WpFifoManagerV1 {{{
+instance Global WpFifoManagerV1
 
-instance Object Wp_fifo_manager_v1 where
-  type IfaceOf Wp_fifo_manager_v1 = Wp_fifo_manager_v1
+instance Object WpFifoManagerV1 where
+  type IfaceOf WpFifoManagerV1 = Wp_fifo_manager_v1
   onRequest manager msg@Request_wp_fifo_manager_v1_destroy =
     forwardAndDrop manager msg
   onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surfaceId) = do
     getInterface surfaceId >>= \case
       Just _ -> do
         objects <- readTVarIO . (.objects) =<< getConnectionEnv
-        let isFifoOfSurface (SomeObject object) = maybe False (\fifo -> fifo.fifoSurface == surfaceId) (cast @_ @Wp_fifo_v1 object)
+        let isFifoOfSurface (SomeObject object) = maybe False (\fifo -> fifo.fifoSurface == surfaceId) (cast @_ @WpFifoV1 object)
         when (any isFifoOfSurface objects)
           $ protocolViolation Unrecoverable msg manager Enum_wp_fifo_manager_v1_error_already_exists "get_fifo: the surface already has a fifo object"
-        registerObject msg Wp_fifo_v1{wlid = fifoId, fifoSurface = surfaceId}
+        registerObject msg WpFifoV1{wlid = fifoId, fifoSurface = surfaceId}
         forwardMessage manager msg
       Nothing ->
         let errTxt = wlTextLossy $ "wp_fifo_manager_v1.get_fifo: surface `" <> T.show surfaceId <> "` does not exist"
@@ -71,9 +72,9 @@ instance Object Wp_fifo_manager_v1 where
 
 -- }}}
 
--- Wp_fifo_v1 {{{
-instance Object Wp_fifo_v1 where
-  type IfaceOf Wp_fifo_v1 = Wp_fifo_v1
+-- WpFifoV1 {{{
+instance Object WpFifoV1 where
+  type IfaceOf WpFifoV1 = Wp_fifo_v1
   onRequest fifo msg@Request_wp_fifo_v1_set_barrier = do
     getInterface fifo.fifoSurface >>= \case
       Just surface -> do
