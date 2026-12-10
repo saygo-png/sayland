@@ -91,11 +91,11 @@
     "systems": {
       "flake": false,
       "locked": {
-        "path": "./systems.nix",
+        "path": "./nix/systems.nix",
         "type": "path"
       },
       "original": {
-        "path": "./systems.nix",
+        "path": "./nix/systems.nix",
         "type": "path"
       },
       "parent": []

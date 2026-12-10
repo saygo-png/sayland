@@ -18,7 +18,7 @@
       };
     };
     systems = {
-      url = "path:./systems.nix";
+      url = "path:./nix/systems.nix";
       flake = false;
     };
   };
@@ -36,14 +36,14 @@
     eachSystem = f: nixpkgs.lib.genAttrs (import systems) (system: f system pkgsFor.${system});
   in {
     packages = eachSystem (system: pkgs: let
-      sayland = pkgs.callPackage ./package.nix {niceHaskell = niceHaskell.outputs.niceHaskell.${system};};
+      sayland = pkgs.callPackage ./nix/package.nix {niceHaskell = niceHaskell.outputs.niceHaskell.${system};};
     in {
       inherit sayland;
       default = sayland;
     });
 
     checks = eachSystem (system: pkgs: {
-      sayland = pkgs.callPackage ./package.nix {
+      sayland = pkgs.callPackage ./nix/package.nix {
         niceHaskell = niceHaskell.outputs.niceHaskell.${system};
         doCheck = true;
       };
@@ -60,7 +60,7 @@
       };
     });
 
-    formatter = eachSystem (_system: pkgs: (treefmt-nix.lib.evalModule pkgs ./treefmt.nix).config.build.wrapper);
+    formatter = eachSystem (_system: pkgs: (treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix).config.build.wrapper);
 
     devShells = eachSystem (system: pkgs: let
       ghcPackages = pkgs.haskell.packages.ghc912;
