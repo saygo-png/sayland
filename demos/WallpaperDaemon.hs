@@ -54,8 +54,7 @@ program = do
     _ -> pass
 
   surface <- newObject wl_compositor #create_surface
-  layer_surface <- newObject zwlr_layer_shell_v1 $ \i ->
-    #get_layer_surface i surface.wlid Nothing #background [wl|wallpaper|]
+  layer_surface <- newObject zwlr_layer_shell_v1 $ #get_layer_surface surface.wlid Nothing #background [wl|wallpaper|]
 
   sendMsg layer_surface $ #set_size (fromIntegral bufferWidth) (fromIntegral bufferHeight)
   sendMsg layer_surface $ #set_exclusive_zone $ -1
@@ -68,8 +67,8 @@ program = do
         usingReaderT waylandEnv $ do
           let frameSize = bufferWidth * bufferHeight * colorChannels
           liftIO . setFdSize fileDescriptor $ fromIntegral frameSize
-          wl_shm_pool <- newObject wl_shm $ \i -> #create_pool i fileDescriptor frameSize
-          wl_buffer <- newObject wl_shm_pool $ \i -> #create_buffer i 0 bufferWidth bufferHeight (bufferWidth * colorChannels) colorFormat
+          wl_shm_pool <- newObject wl_shm $ #create_pool fileDescriptor frameSize
+          wl_buffer <- newObject wl_shm_pool $ #create_buffer 0 bufferWidth bufferHeight (bufferWidth * colorChannels) colorFormat
 
           fileHandle <- liftIO $ fdToHandle fileDescriptor
 

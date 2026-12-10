@@ -38,7 +38,7 @@ withNewObjectID send = do
     result <- runReaderT (send oid) waylandEnv
     pure (succObjectID oid, result)
 
--- | Create an object and tell the peer about it.
+-- | Create an object and tell the peer about it, like @newObject subcompositor $ #get_subsurface child.wlid parent.wlid@.
 -- Used by users to create objects. Should not be used in handler implementations.
 --
 -- The object is looked up after its handler registered it and before the message goes out.

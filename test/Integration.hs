@@ -80,7 +80,7 @@ passesFd = withSession $ \s -> do
   ClientEnv env <- ask
   liftIO . bracket sharedMemory (const $ shmUnlink name) $ \fd -> usingReaderT (ClientEnv env) $ do
     liftIO $ setFdSize fd (fromIntegral size)
-    pool <- newObject shm $ \i -> #create_pool i fd (fromIntegral size)
+    pool <- newObject shm $ #create_pool fd (fromIntegral size)
     handle <- liftIO $ fdToHandle fd
     liftIO $ BS.hPut handle (BS.pack pixels) >> hFlush handle
     roundtrip
@@ -173,7 +173,7 @@ syncedSubsurfaceWaits = withSession $ \s -> do
   subcompositor <- bindToInterface Wl_subcompositor s.registry
   parent <- newObject wl_compositor #create_surface
   child <- newObject wl_compositor #create_surface
-  void . newObject subcompositor $ \i -> #get_subsurface i child.wlid parent.wlid
+  void . newObject subcompositor $ #get_subsurface child.wlid parent.wlid
   sendMsg child $ #set_buffer_scale 2
   sendMsg child #commit
   sendMsg child $ #set_buffer_scale 3
@@ -216,8 +216,8 @@ nestedSyncedCommitsMerge = withSession $ \s -> do
   root <- newObject wl_compositor #create_surface
   middle <- newObject wl_compositor #create_surface
   inner <- newObject wl_compositor #create_surface
-  void . newObject subcompositor $ \i -> #get_subsurface i middle.wlid root.wlid
-  void . newObject subcompositor $ \i -> #get_subsurface i inner.wlid middle.wlid
+  void . newObject subcompositor $ #get_subsurface middle.wlid root.wlid
+  void . newObject subcompositor $ #get_subsurface inner.wlid middle.wlid
   for_ [2, 3] $ \scale -> do
     sendMsg inner $ #set_buffer_scale scale
     sendMsg inner #commit
@@ -343,7 +343,7 @@ rejectsSecondFifo = withSession $ \s -> do
   wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor #create_surface
   manager <- bindToInterface Wp_fifo_manager_v1 s.registry
-  _ <- newObject manager $ \i -> #get_fifo i surface.wlid
+  _ <- newObject manager $ #get_fifo surface.wlid
   oid <- newObjectID
   sendMessage (Request_wp_fifo_manager_v1_get_fifo (TObjectID $ FromClient oid) surface.wlid) manager.wlid
   liftIO $ do
@@ -358,7 +358,7 @@ rejectsSecondFifo = withSession $ \s -> do
 withFifo :: Session -> WlSurface -> Wayland Client WpFifoV1
 withFifo s surface = do
   manager <- bindToInterface Wp_fifo_manager_v1 s.registry
-  fifo <- newObject manager $ \i -> #get_fifo i surface.wlid
+  fifo <- newObject manager $ #get_fifo surface.wlid
   roundtrip
   pure fifo
 
@@ -369,7 +369,7 @@ withSubsurface s = do
   subcompositor <- bindToInterface Wl_subcompositor s.registry
   parent <- newObject wl_compositor #create_surface
   child <- newObject wl_compositor #create_surface
-  subsurface <- newObject subcompositor $ \i -> #get_subsurface i child.wlid parent.wlid
+  subsurface <- newObject subcompositor $ #get_subsurface child.wlid parent.wlid
   roundtrip
   pure (parent, child, subsurface)
 
@@ -443,7 +443,7 @@ serverIDsDoNotCollide :: Assertion
 serverIDsDoNotCollide = withSession $ \s -> do
   seat <- bindToInterface Wl_seat s.registry
   manager <- bindToInterface Wl_data_device_manager s.registry
-  device <- newObject manager $ \i -> #get_data_device i seat.wlid
+  device <- newObject manager $ #get_data_device seat.wlid
   roundtrip
   offer <- liftIO . asCompositor s $ do
     compositorDevice <- getInterface device.wlid >>= maybe (error "the compositor has no wl_data_device") pure

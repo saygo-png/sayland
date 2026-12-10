@@ -34,6 +34,7 @@ For each interface this generates its enums (`Enum_wp_fifo_v1_error`), its messa
 Those types are what IDs refer to: `TObjectID Wp_fifo_v1`.
 Each request and each value of an enum that isn't a bitfield gets a label, so `#set_barrier` can be written for
 `Request_wp_fifo_v1_set_barrier` wherever the type is known. Patterns still need the full name.
+The label of a request takes the new ID last, so `newObject` can fill it in: `newObject manager $ #get_fifo surface.wlid`.
 It also generates the list of the protocol's globals (`Globals_fifo_v1`).
 If the protocol refers to interfaces of another protocol, import that protocol's generated module.
 

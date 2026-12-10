@@ -32,7 +32,7 @@ program = do
   xdg_wm_base <- bindToInterface Xdg_wm_base registry
 
   surface <- newObject wl_compositor #create_surface
-  xdg_surface <- newObject xdg_wm_base $ \i -> #get_xdg_surface i surface.wlid
+  xdg_surface <- newObject xdg_wm_base $ #get_xdg_surface surface.wlid
   _xdg_toplevel <- newObject xdg_surface #get_toplevel
 
   configured <- liftIO newEmptyTMVarIO
@@ -53,8 +53,8 @@ program = do
         bh <- readIORef bufferHeight
         let frameSize = bw * bh * colorChannels
         liftIO . setFdSize fileDescriptor $ fromIntegral frameSize
-        wl_shm_pool <- newObject wl_shm $ \i -> #create_pool i fileDescriptor frameSize
-        wl_buffer <- newObject wl_shm_pool $ \i -> #create_buffer i 0 bw bh (bw * colorChannels) #argb8888
+        wl_shm_pool <- newObject wl_shm $ #create_pool fileDescriptor frameSize
+        wl_buffer <- newObject wl_shm_pool $ #create_buffer 0 bw bh (bw * colorChannels) #argb8888
         fileHandle <- liftIO $ fdToHandle fileDescriptor
 
         liftIO $ hPut fileHandle $ rainbowImage bw bh

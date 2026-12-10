@@ -249,15 +249,24 @@ mkMessages formatter interfaceName prefix events = do
 --
 -- > instance (a ~ Maybe (TObjectID Wl_buffer), b ~ Int32, c ~ Int32) => IsLabel "attach" (a -> b -> c -> Request_wl_surface) where
 -- >   fromLabel = Request_wl_surface_attach
+--
+-- A label takes the new ID last, so that @newObject@ can fill it in: @newObject compositor #create_surface@.
 mkRequestLabels :: (String -> String) -> Spec.Interface -> Q [Dec]
 mkRequestLabels formatter int = for int.requests $ \request -> do
-  vars <- traverse (fmap varT . newName . (.name)) request.args
-  let context = cxt $ zipWith (\v a -> [t|$v ~ $(pure (argCodec formatter Client int.name a).argTy)|]) vars request.args
-      function = foldr (\v result -> [t|$v -> $result|]) (conT . mkName $ "Request_" <> int.name) vars
+  args <- for request.args $ \arg -> (,arg) <$> newName arg.name
+  let labelArgs = L.sortOn (isNewId . snd) args
+      context = [[t|$(varT v) ~ $(pure (argCodec formatter Client int.name arg).argTy)|] | (v, arg) <- args]
+      function = foldr (\(v, _) result -> [t|$(varT v) -> $result|]) (conT $ mkName requestType) labelArgs
+      message = foldl' appE (conE . mkName $ requestType <> "_" <> request.name) (varE . fst <$> args)
   instanceD
-    context
+    (cxt context)
     [t|IsLabel $(litT $ strTyLit request.name) $function|]
-    [valD (varP 'fromLabel) (normalB . conE . mkName $ "Request_" <> int.name <> "_" <> request.name) []]
+    [funD 'fromLabel [clause (varP . fst <$> labelArgs) (normalB message) []]]
+  where
+    requestType = "Request_" <> int.name
+    isNewId arg = case arg.argType of
+      Spec.ArgNewId _ -> True
+      _ -> False
 
 -- | Generate the `showMessage` method of a `Message` instance.
 mkShow :: String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
