@@ -119,7 +119,9 @@ type role EventHandler nominal
 
 -- | EventHandlers, called whenever an event is received.
 data EventHandler p where
+  -- | Event Handler that fires before the implemented handling of an event
   HandleBefore :: (Typeable m, Message m) => (AnyObjectID -> m -> Wayland p ()) -> EventHandler p
+  -- | Event Handler that fires after the implemented handling of an event
   HandleAfter :: (Typeable m, Message m) => (AnyObjectID -> m -> Wayland p ()) -> EventHandler p
 
 -- | Class defining an Interface as a collection of events and requests which has a t'TObjectID', version and name.
