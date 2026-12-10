@@ -27,9 +27,9 @@ program = do
   roundtrip
 
   putStrLn "Binding to required interfaces..."
-  wl_shm <- bindToInterface @Wl_shm registry
-  wl_compositor <- bindToInterface @Wl_compositor registry
-  xdg_wm_base <- bindToInterface @Xdg_wm_base registry
+  wl_shm <- bindToInterface Wl_shm registry
+  wl_compositor <- bindToInterface Wl_compositor registry
+  xdg_wm_base <- bindToInterface Xdg_wm_base registry
 
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
   xdg_surface <- newObject xdg_wm_base $ \i -> Request_xdg_wm_base_get_xdg_surface i surface.wlid

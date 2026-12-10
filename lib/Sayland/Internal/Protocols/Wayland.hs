@@ -1260,18 +1260,18 @@ roundtrip = do
   callback <- newObject (WlDisplay wlDisplayId) Request_wl_display_sync
   atomically $ readTVar callback.done >>= check
 
--- | Bind the first advertised global of an interface, like @bindToInterface \@Wl_seat@. Throws t'MissingGlobal' if the global isn't advertised.
+-- | Bind the first advertised global of an interface, like @bindToInterface Wl_seat@. Throws t'MissingGlobal' if the global isn't advertised.
 -- **This function does not check if all global announcements have arrived**! You probably want to use `roundtrip` beforehand.
 -- That will make the server confirm when its done sending globals.
 -- Use `tryBindToInterface` for a version returning Maybe instead of throwing.
-bindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => WlRegistry -> Wayland Client o
-bindToInterface registry =
-  tryBindToInterface @i registry
+bindToInterface :: forall i -> forall o. (Global o, IfaceOf o ~ i) => WlRegistry -> Wayland Client o
+bindToInterface i registry =
+  tryBindToInterface i registry
     >>= maybe (throwIO . MissingGlobal $ getInterfaceName (Proxy @i)) pure
 
 -- | Like `bindToInterface`. But returns 'Nothing' if the global isn't advertised.
-tryBindToInterface :: forall i o. (Global o, IfaceOf o ~ i) => WlRegistry -> Wayland Client (Maybe o)
-tryBindToInterface registry = do
+tryBindToInterface :: forall i -> forall o. (Global o, IfaceOf o ~ i) => WlRegistry -> Wayland Client (Maybe o)
+tryBindToInterface i registry = do
   let targetIface = getInterfaceName (Proxy @i)
   logInfo $ "binding to " <> show targetIface
   env <- getConnectionEnv

@@ -44,9 +44,9 @@ program = do
   roundtrip
 
   putStrLn "Binding to required interfaces..."
-  wl_shm <- bindToInterface @Wl_shm registry
-  wl_compositor <- bindToInterface @Wl_compositor registry
-  zwlr_layer_shell_v1 <- bindToInterface @Zwlr_layer_shell_v1 registry
+  wl_shm <- bindToInterface Wl_shm registry
+  wl_compositor <- bindToInterface Wl_compositor registry
+  zwlr_layer_shell_v1 <- bindToInterface Zwlr_layer_shell_v1 registry
 
   modifyIORef env.eventHandlers $ (:) $ HandleAfter $ \_oid -> \case
     (Event_zwlr_layer_surface_v1_configure receivedSerial _ _) -> do

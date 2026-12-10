@@ -60,8 +60,8 @@ bindsGlobals = withSession $ \s -> do
   ClientEnv env <- ask
   advertised <- fmap fst . Map.elems <$> readIORef env.globals
   liftIO $ sort advertised @?= sort (fst <$> table)
-  shm <- bindToInterface @Wl_shm s.registry
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  shm <- bindToInterface Wl_shm s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
   roundtrip
   liftIO $ do
@@ -71,7 +71,7 @@ bindsGlobals = withSession $ \s -> do
 -- | A pool's fd is sent alongside @create_pool@. The compositor maps the same memory the client writes.
 passesFd :: Assertion
 passesFd = withSession $ \s -> do
-  shm <- bindToInterface @Wl_shm s.registry
+  shm <- bindToInterface Wl_shm s.registry
   n :: Word32 <- liftIO randomIO
   let name = "sayland-test-" <> show n
       size = 64 :: Int
@@ -132,7 +132,7 @@ rejectsSkippedID = withSession $ \s -> do
 -- | Threads creating objects at the same time still send their new IDs in the order they were allocated.
 concurrentNewIDs :: Assertion
 concurrentNewIDs = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   env <- ask
   let createSurfaces = usingReaderT env . replicateM_ 100 $ newObject wl_compositor Request_wl_compositor_create_surface
   threads <- liftIO . replicateM 8 $ do
@@ -146,7 +146,7 @@ concurrentNewIDs = withSession $ \s -> do
 -- | A commit applies the surface's pending state to its current state, on both sides.
 commitAppliesState :: Assertion
 commitAppliesState = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
   sendMsg surface $ Request_wl_surface_set_buffer_scale 2
   scales s surface >>=@?== (1, 1)
@@ -156,7 +156,7 @@ commitAppliesState = withSession $ \s -> do
 -- | Only one extension per type
 surfaceExtensions :: Assertion
 surfaceExtensions = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
   found <- atomically $ do
     made <- surfaceExtension surface (pure (1 :: Int))
@@ -169,8 +169,8 @@ surfaceExtensions = withSession $ \s -> do
 -- | A synchronized subsurface's commits are sync content updates: merged into one, and applied with its parent's next commit.
 syncedSubsurfaceWaits :: Assertion
 syncedSubsurfaceWaits = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
-  subcompositor <- bindToInterface @Wl_subcompositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
+  subcompositor <- bindToInterface Wl_subcompositor s.registry
   parent <- newObject wl_compositor Request_wl_compositor_create_surface
   child <- newObject wl_compositor Request_wl_compositor_create_surface
   void . newObject subcompositor $ \i -> Request_wl_subcompositor_get_subsurface i child.wlid parent.wlid
@@ -211,8 +211,8 @@ syncedCommitsMergeInOrder = withSession $ \s -> do
 -- and merging the middle one's merges the inner one's in order too. Nothing is applied before the outermost parent commits.
 nestedSyncedCommitsMerge :: Assertion
 nestedSyncedCommitsMerge = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
-  subcompositor <- bindToInterface @Wl_subcompositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
+  subcompositor <- bindToInterface Wl_subcompositor s.registry
   root <- newObject wl_compositor Request_wl_compositor_create_surface
   middle <- newObject wl_compositor Request_wl_compositor_create_surface
   inner <- newObject wl_compositor Request_wl_compositor_create_surface
@@ -241,7 +241,7 @@ desyncedSubsurfaceApplies = withSession $ \s -> do
 -- The client applies its commits right away.
 constrainedUpdateWaits :: Assertion
 constrainedUpdateWaits = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
   roundtrip
   compositorSurface <- onCompositor s surface
@@ -295,7 +295,7 @@ syncedConstraintsHoldParent = withSession $ \s -> do
 -- The barrier starts down, so the first is applied right away, and the compositor applies one more per clear.
 fifoBarrierHolds :: Assertion
 fifoBarrierHolds = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
   fifo <- withFifo s surface
   compositorSurface <- onCompositor s surface
@@ -340,9 +340,9 @@ syncedSubsurfaceIgnoresFifo = withSession $ \s -> do
 -- | A @get_fifo@ sent without for a surface that already has a fifo object ends the connection.
 rejectsSecondFifo :: Assertion
 rejectsSecondFifo = withSession $ \s -> do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor Request_wl_compositor_create_surface
-  manager <- bindToInterface @Wp_fifo_manager_v1 s.registry
+  manager <- bindToInterface Wp_fifo_manager_v1 s.registry
   _ <- newObject manager $ \i -> Request_wp_fifo_manager_v1_get_fifo i surface.wlid
   oid <- newObjectID
   sendMessage (Request_wp_fifo_manager_v1_get_fifo (TObjectID $ FromClient oid) surface.wlid) manager.wlid
@@ -357,7 +357,7 @@ rejectsSecondFifo = withSession $ \s -> do
 -- | A fifo object for a surface, made on the compositor too.
 withFifo :: Session -> WlSurface -> Wayland Client WpFifoV1
 withFifo s surface = do
-  manager <- bindToInterface @Wp_fifo_manager_v1 s.registry
+  manager <- bindToInterface Wp_fifo_manager_v1 s.registry
   fifo <- newObject manager $ \i -> Request_wp_fifo_manager_v1_get_fifo i surface.wlid
   roundtrip
   pure fifo
@@ -365,8 +365,8 @@ withFifo s surface = do
 -- | A surface with a subsurface, synchronized as subsurfaces start out, made on the compositor too.
 withSubsurface :: Session -> Wayland Client (WlSurface, WlSurface, WlSubsurface)
 withSubsurface s = do
-  wl_compositor <- bindToInterface @Wl_compositor s.registry
-  subcompositor <- bindToInterface @Wl_subcompositor s.registry
+  wl_compositor <- bindToInterface Wl_compositor s.registry
+  subcompositor <- bindToInterface Wl_subcompositor s.registry
   parent <- newObject wl_compositor Request_wl_compositor_create_surface
   child <- newObject wl_compositor Request_wl_compositor_create_surface
   subsurface <- newObject subcompositor $ \i -> Request_wl_subcompositor_get_subsurface i child.wlid parent.wlid
@@ -441,8 +441,8 @@ data Session = Session
 -- | An object the compositor creates gets an ID from the server's range and does not replace one of the client's.
 serverIDsDoNotCollide :: Assertion
 serverIDsDoNotCollide = withSession $ \s -> do
-  seat <- bindToInterface @Wl_seat s.registry
-  manager <- bindToInterface @Wl_data_device_manager s.registry
+  seat <- bindToInterface Wl_seat s.registry
+  manager <- bindToInterface Wl_data_device_manager s.registry
   device <- newObject manager $ \i -> Request_wl_data_device_manager_get_data_device i seat.wlid
   roundtrip
   offer <- liftIO . asCompositor s $ do
@@ -451,7 +451,7 @@ serverIDsDoNotCollide = withSession $ \s -> do
   roundtrip
   liftIO $ assertBool "the offer's ID is not in the server's range" (fromAnyObjectID (toObjectID offer.wlid) >= 0xff000000)
   getInterface s.registry.wlid >>= liftIO . assertBool "the client's registry was replaced" . isJust
-  void $ bindToInterface @Wl_compositor s.registry -- the registry still works
+  void $ bindToInterface Wl_compositor s.registry -- the registry still works
   roundtrip
 
 -- | A new object with the ID of an object that still exists ends the connection, instead of replacing that object.

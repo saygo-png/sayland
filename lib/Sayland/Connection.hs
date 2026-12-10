@@ -123,7 +123,7 @@ dispatchWith handle oid opcode msg = do
 -- > main = withWaylandClient (waylandTable <> xdg_shellTable) $ do
 -- >   registry <- getWlDisplay >>= \display -> newObject display Request_wl_display_get_registry
 -- >   roundtrip
--- >   compositor <- bindToInterface @Wl_compositor registry
+-- >   compositor <- bindToInterface Wl_compositor registry
 -- >   ...
 -- >   untilDisconnected
 withWaylandClient :: ProtocolTable -> Wayland Client a -> IO a
