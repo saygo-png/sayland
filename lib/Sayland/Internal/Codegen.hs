@@ -20,7 +20,9 @@ import Data.List (intercalate)
 import Data.List qualified as L
 import Data.Maybe (fromMaybe)
 import Data.String
+import Data.Traversable (for)
 import GHC.Generics (Generic)
+import GHC.OverloadedLabels (IsLabel (fromLabel))
 import Language.Haskell.TH
 import Language.Haskell.TH.Quote (QuasiQuoter (quoteExp))
 import Language.Haskell.TH.Syntax
@@ -106,6 +108,7 @@ docArg n i = mapM_ (addModFinalizer . putDoc (ArgDoc n i))
 --
 -- > data Enum_wl_shm_format = Enum_wl_shm_format_argb8888 | ... deriving (Eq, Ord)
 -- > putEnum_wl_shm_format = putWlUInt . \case Enum_wl_shm_format_argb8888 -> 0; ...
+-- > instance IsLabel "argb8888" Enum_wl_shm_format where fromLabel = Enum_wl_shm_format_argb8888
 --
 -- A bitfield is instead a record of flags:
 --
@@ -154,7 +157,8 @@ mkEnum interfaceName enum = do
               instance ErrorCode $ty where
                 errorCode = $toValue
               |]
-      pure $ decs <> instances <> errorInstance
+      labels <- concat <$> traverse (\(k, _) -> [d|instance IsLabel $(litT $ strTyLit k) $ty where fromLabel = $(conE $ entryCon k)|]) entries
+      pure $ decs <> instances <> errorInstance <> labels
 
     bitfield = do
       fields <- traverse (newName . ("field_" <>) . fst) entries
@@ -237,6 +241,23 @@ mkMessages formatter interfaceName prefix events = do
     buildBang x = (Bang NoSourceUnpackedness NoSourceStrictness, (argCodec formatter (senderOf prefix) interfaceName x).argTy)
     buildRecord (x :: Spec.Message) = NormalC (conName x) $ buildBang <$> x.args
     constructors = fmap buildRecord events
+
+-- | Let a label stand for each request of an interface, as the object it is sent to already says which interface it is of:
+-- @sendMsg surface $ #attach buffer 0 0@.
+--
+-- The arguments are in the context instead of the instance head, so that they get inferred from the label:
+--
+-- > instance (a ~ Maybe (TObjectID Wl_buffer), b ~ Int32, c ~ Int32) => IsLabel "attach" (a -> b -> c -> Request_wl_surface) where
+-- >   fromLabel = Request_wl_surface_attach
+mkRequestLabels :: (String -> String) -> Spec.Interface -> Q [Dec]
+mkRequestLabels formatter int = for int.requests $ \request -> do
+  vars <- traverse (fmap varT . newName . (.name)) request.args
+  let context = cxt $ zipWith (\v a -> [t|$v ~ $(pure (argCodec formatter Client int.name a).argTy)|]) vars request.args
+      function = foldr (\v result -> [t|$v -> $result|]) (conT . mkName $ "Request_" <> int.name) vars
+  instanceD
+    context
+    [t|IsLabel $(litT $ strTyLit request.name) $function|]
+    [valD (varP 'fromLabel) (normalB . conE . mkName $ "Request_" <> int.name <> "_" <> request.name) []]
 
 -- | Generate the `showMessage` method of a `Message` instance.
 mkShow :: String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
@@ -325,7 +346,8 @@ mkMessageInstances formatter interfaceName prefix2 events = do
   show' <- mkShow interfaceName "showMessage" prefix2 events
   pure [InstanceD Nothing [] (AppT (ConT ''Message) $ ConT . mkName $ prefix2 <> interfaceName) $ put' <> get' <> opc' <> show' <> sender']
 
--- | Create all definitions for a single interface: its enums, its type, its message types, their `Message` instances, and its `Interface` instance.
+-- | Create all definitions for a single interface: its enums, its type, its message types, their `Message` instances,
+-- the labels of its requests, and its `Interface` instance.
 loadInterface :: (String -> String) -> Spec.Interface -> Q [Dec]
 loadInterface formatter int = do
   let iface = mkName $ formatter int.name
@@ -340,6 +362,7 @@ loadInterface formatter int = do
         , mkMessageInstances formatter int.name "Event_" $ zip [0 ..] int.events
         , mkMessageInstances formatter int.name "Request_" $ zip [0 ..] int.requests
         ]
+  labels <- mkRequestLabels formatter int
   let ty = conT iface
       event = conT . mkName $ "Event_" <> int.name
       request = conT . mkName $ "Request_" <> int.name
@@ -353,7 +376,7 @@ loadInterface formatter int = do
         getInterfaceVersion _ = $version
         getInterfaceName _ = $wlName
       |]
-  pure $ DataD [] iface [] Nothing [] [] : enums <> messages <> interface
+  pure $ DataD [] iface [] Nothing [] [] : enums <> messages <> labels <> interface
 
 -- | Name of the type of an enum argument of the interface with the given name.
 -- @enum="iface.name"@ refers to another interface's enum.

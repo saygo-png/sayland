@@ -21,7 +21,7 @@ program = do
   waylandEnv@(ClientEnv env) <- ask
 
   display <- getWlDisplay
-  registry <- newObject display Request_wl_display_get_registry
+  registry <- newObject display #get_registry
 
   -- Round trip, so the registry has advertised its globals before binding to them.
   roundtrip
@@ -31,15 +31,15 @@ program = do
   wl_compositor <- bindToInterface Wl_compositor registry
   xdg_wm_base <- bindToInterface Xdg_wm_base registry
 
-  surface <- newObject wl_compositor Request_wl_compositor_create_surface
-  xdg_surface <- newObject xdg_wm_base $ \i -> Request_xdg_wm_base_get_xdg_surface i surface.wlid
-  _xdg_toplevel <- newObject xdg_surface Request_xdg_surface_get_toplevel
+  surface <- newObject wl_compositor #create_surface
+  xdg_surface <- newObject xdg_wm_base $ \i -> #get_xdg_surface i surface.wlid
+  _xdg_toplevel <- newObject xdg_surface #get_toplevel
 
   configured <- liftIO newEmptyTMVarIO
   modifyIORef env.eventHandlers $ (:) $ HandleAfter $ \_oid -> \case
     (Event_xdg_surface_configure _) -> do
       atomically $ writeTMVar configured ()
-  sendMsg surface Request_wl_surface_commit
+  sendMsg surface #commit
   atomically $ takeTMVar configured
   bufferWidth <- newIORef 512
   bufferHeight <- newIORef 512
@@ -53,14 +53,14 @@ program = do
         bh <- readIORef bufferHeight
         let frameSize = bw * bh * colorChannels
         liftIO . setFdSize fileDescriptor $ fromIntegral frameSize
-        wl_shm_pool <- newObject wl_shm $ \i -> Request_wl_shm_create_pool i fileDescriptor frameSize
-        wl_buffer <- newObject wl_shm_pool $ \i -> Request_wl_shm_pool_create_buffer i 0 bw bh (bw * colorChannels) Enum_wl_shm_format_argb8888
+        wl_shm_pool <- newObject wl_shm $ \i -> #create_pool i fileDescriptor frameSize
+        wl_buffer <- newObject wl_shm_pool $ \i -> #create_buffer i 0 bw bh (bw * colorChannels) #argb8888
         fileHandle <- liftIO $ fdToHandle fileDescriptor
 
         liftIO $ hPut fileHandle $ rainbowImage bw bh
         liftIO $ hFlush fileHandle
-        sendMsg surface $ Request_wl_surface_attach (Just wl_buffer.wlid) 0 0
-        sendMsg surface Request_wl_surface_commit
+        sendMsg surface $ #attach (Just wl_buffer.wlid) 0 0
+        sendMsg surface #commit
         -- Keep the window up until the compositor goes away.
         untilDisconnected
 

@@ -57,6 +57,9 @@ newObject parent mkMsg = withNewObjectID $ \i -> do
 -- | Apply a handler associated with a message and then send it. If the message is malformed
 -- i.e the handler throws t`ProtocolError`, this will throw t`InvalidMessage` and the message will NOT be sent.
 -- If necessary raw messages without state changes can be sent using the internal `sendMessage`
+--
+-- With @OverloadedLabels@, a request can be written as a label: @sendMsg surface #commit@ is
+-- @sendMsg surface Request_wl_surface_commit@.
 sendMsg :: (KnownPerspective p, Object o) => o -> Outgoing p (IfaceOf o) -> Wayland p ()
 sendMsg i m = emitMsg i m >>= sendOutbox
 

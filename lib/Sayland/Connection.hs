@@ -121,7 +121,7 @@ dispatchWith handle oid opcode msg = do
 -- in the background (see `withEventLoop`). The connection is closed once the client returns or throws.
 --
 -- > main = withWaylandClient (waylandTable <> xdg_shellTable) $ do
--- >   registry <- getWlDisplay >>= \display -> newObject display Request_wl_display_get_registry
+-- >   registry <- getWlDisplay >>= \display -> newObject display #get_registry
 -- >   roundtrip
 -- >   compositor <- bindToInterface Wl_compositor registry
 -- >   ...

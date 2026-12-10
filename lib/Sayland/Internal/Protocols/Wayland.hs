@@ -1257,7 +1257,7 @@ instance Object WlFixes where
 -- The event loop must be running in another thread, as it delivers the reply.
 roundtrip :: Wayland Client ()
 roundtrip = do
-  callback <- newObject (WlDisplay wlDisplayId) Request_wl_display_sync
+  callback <- newObject (WlDisplay wlDisplayId) #sync
   atomically $ readTVar callback.done >>= check
 
 -- | Bind the first advertised global of an interface, like @bindToInterface Wl_seat@. Throws t'MissingGlobal' if the global isn't advertised.
