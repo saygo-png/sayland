@@ -103,9 +103,14 @@ dispatchWith handle oid opcode msg = do
     Right (message, leftover) -> do
       void . atomically $ traverse (unGetTQueue env.fdQueue) (reverse leftover)
       logMessage Received oid message
-      handle message >>= sendOutbox
       handlers <- readIORef env.eventHandlers
-      forM_ handlers $ \(EventHandler f) -> forM_ (cast message) $ f oid
+      forM_ handlers $ \case
+        (HandleBefore f) -> forM_ (cast message) $ f oid
+        _ -> pass
+      handle message >>= sendOutbox
+      forM_ handlers $ \case
+        (HandleAfter f) -> forM_ (cast message) $ f oid
+        _ -> pass
 
 -- }}}
 

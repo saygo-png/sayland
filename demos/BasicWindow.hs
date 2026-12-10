@@ -36,7 +36,7 @@ program = do
   _xdg_toplevel <- newObject xdg_surface Request_xdg_surface_get_toplevel
 
   configured <- liftIO newEmptyTMVarIO
-  modifyIORef env.eventHandlers $ (:) $ EventHandler $ \_oid -> \case
+  modifyIORef env.eventHandlers $ (:) $ HandleAfter $ \_oid -> \case
     (Event_xdg_surface_configure _) -> do
       atomically $ writeTMVar configured ()
   sendMsg surface Request_wl_surface_commit

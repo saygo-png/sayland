@@ -48,7 +48,7 @@ program = do
   wl_compositor <- bindToInterface @Wl_compositor registry
   zwlr_layer_shell_v1 <- bindToInterface @Zwlr_layer_shell_v1 registry
 
-  modifyIORef env.eventHandlers $ (:) $ EventHandler $ \_oid -> \case
+  modifyIORef env.eventHandlers $ (:) $ HandleAfter $ \_oid -> \case
     (Event_zwlr_layer_surface_v1_configure receivedSerial _ _) -> do
       atomically $ writeTMVar serial receivedSerial
     _ -> pass
