@@ -25,7 +25,9 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Data.Traversable (for)
 import Data.Typeable
-import Foreign (Ptr, nullPtr)
+import Data.Unique (Unique, newUnique)
+import Foreign (ForeignPtr, nullPtr)
+import Foreign.Concurrent qualified as Concurrent
 import GHC.IORef (atomicSwapIORef)
 import GHC.TypeError
 import MMAP (mapShared, mkMmapFlags, mmap, munmap, protRead, protWrite)
@@ -64,7 +66,7 @@ data Rectangle = Rectangle
 -- Other protocols add to a content update through `cuConstraints` and `cuOnApply`.
 data ContentUpdate = ContentUpdate
   { cuSurface :: Maybe (TObjectID Wl_surface)
-  , cuBuffer :: Maybe (Maybe (TObjectID Wl_buffer))
+  , cuBuffer :: Maybe (Maybe WlBuffer)
   , cuOffset :: Maybe (Int32, Int32)
   , cuDamage :: [Rectangle]
   , cuDamageBuffer :: [Rectangle]
@@ -179,37 +181,20 @@ data WlCallback = WlCallback {wlid :: TObjectID Wl_callback, done :: TVar Bool}
 -- | The object implementing t'Wl_compositor'.
 newtype WlCompositor = WlCompositor {wlid :: TObjectID Wl_compositor}
 
+-- | A mapping of a shm pool's file. It is unmapped once nothing holds it.
+data ShmMapping = ShmMapping {ptr :: ForeignPtr (), size :: Int32}
+
 -- | The object implementing t'Wl_shm_pool'.
-data WlShmPool = WlShmPool {wlid :: TObjectID Wl_shm_pool, fd :: Fd, size :: IORef Int32, ptr :: IORef (Ptr ()), references :: IORef Int}
+data WlShmPool = WlShmPool {wlid :: TObjectID Wl_shm_pool, fd :: Fd, mapping :: IORef ShmMapping}
 
 -- | The object implementing t'Wl_shm'.
 data WlShm = WlShm {wlid :: TObjectID Wl_shm, formats :: IORef [Enum_wl_shm_format]}
 
--- | Drop one reference to a shm pool, unmapping it once nothing (the pool object or its buffers) holds it.
-unmapShmPoolRef :: (MonadIO m) => WlShmPool -> m ()
-unmapShmPoolRef pool = do
-  refs <- atomicModifyIORef' pool.references $ \x -> (x - 1, x - 1)
-  when (refs == 0) $ do
-    ptr <- readIORef pool.ptr
-    size <- readIORef pool.size
-    liftIO $ munmap ptr (fromIntegral size)
-
 -- | What holds the contents of a t'Wl_buffer', like shared memory or a dmabuf.
-class BufferBackend a where
-  -- | Run on the compositor when it sends @wl_buffer.release@.
-  releaseBuffer :: a -> Wayland p ()
+data Buffer where Buffer :: (Typeable a) => a -> Buffer
 
--- | A buffer backend of any type.
-data Buffer where Buffer :: (Typeable a, BufferBackend a) => a -> Buffer
-
--- | A buffer in a t'Wl_shm_pool': where it starts in the pool, its stride and its pixel format.
-data ShmBuffer = ShmBuffer {offset :: Int32, stride :: Int32, pool :: WlShmPool, format :: Enum_wl_shm_format}
-
-instance BufferBackend ShmBuffer where
-  releaseBuffer ShmBuffer{pool} = unmapShmPoolRef pool
-
-instance BufferBackend () where
-  releaseBuffer _ = pass
+-- | A buffer in a t'Wl_shm_pool': where it starts in the pool's mapping, its stride and its pixel format.
+data ShmBuffer = ShmBuffer {offset :: Int32, stride :: Int32, mapping :: ShmMapping, format :: Enum_wl_shm_format}
 
 -- | The object implementing t'Wl_buffer'.
 data WlBuffer = WlBuffer
@@ -217,7 +202,12 @@ data WlBuffer = WlBuffer
   , buffer :: Buffer
   , width :: Int32
   , height :: Int32
+  , identity :: Unique
   }
+
+-- | Buffers are equal when they are the same object. Comparing IDs is not enough, as a destroyed buffer's ID can be reused.
+instance Eq WlBuffer where
+  a == b = a.identity == b.identity
 
 -- | The surface role of a drag-and-drop icon, with the drag it belongs to.
 newtype DndIcon = DndIcon Dnd
@@ -323,7 +313,7 @@ data SubsurfaceStack = SubsurfaceStack
 -- | The committed state of a t'Wl_surface'. Updated by every commit that is applied, which a compositor can
 -- react to from an t'EventHandler' for @wl_surface.commit@, as those run after the state is updated.
 data SurfaceState = SurfaceState
-  { sBuffer :: !(Maybe (TObjectID Wl_buffer))
+  { sBuffer :: !(Maybe WlBuffer)
   , sBufferOffset :: !(Int, Int)
   -- ^ Where the last applied commit put the buffer, relative to the previous buffer.
   , sDamage :: ![Rectangle]
@@ -465,9 +455,11 @@ forwardAndDrop obj msg = do
   pure $ forwarded <> dropped
 
 -- | @mmap@ a shm pool's fd, read/write and shared.
-mapShmPool :: (MonadIO m) => Fd -> Int32 -> m (Ptr ())
-mapShmPool fd size =
-  liftIO $ mmap nullPtr (fromIntegral size) (protRead <> protWrite) (mkMmapFlags mapShared mempty) fd 0
+mapShmPool :: (MonadIO m) => Fd -> Int32 -> m ShmMapping
+mapShmPool fd size = liftIO $ do
+  raw <- mmap nullPtr (fromIntegral size) (protRead <> protWrite) (mkMmapFlags mapShared mempty) fd 0
+  ptr <- Concurrent.newForeignPtr raw $ munmap raw (fromIntegral size)
+  pure ShmMapping{ptr, size}
 
 -- | The parent of a surface with a synchronized subsurface role, whose commits wait for the parent's.
 synchronizedParent :: WlSurface -> Wayland p (Maybe WlSurface)
@@ -686,28 +678,24 @@ instance Object WlCompositor where
 instance Object WlShmPool where
   type IfaceOf WlShmPool = Wl_shm_pool
   onRequest pool msg@(Request_wl_shm_pool_create_buffer bufId offset width height stride format) = do
-    atomicModifyIORef' pool.references $ \x -> (x + 1, ())
+    mapping <- readIORef pool.mapping
+    identity <- liftIO newUnique
     registerObject
       msg
       WlBuffer
         { wlid = bufId
         , width
         , height
-        , buffer = Buffer ShmBuffer{pool, offset, stride, format}
+        , buffer = Buffer ShmBuffer{mapping, offset, stride, format}
+        , identity
         }
     forwardMessage pool msg
-  onRequest pool msg@Request_wl_shm_pool_destroy = do
-    unmapShmPoolRef pool
+  onRequest pool msg@Request_wl_shm_pool_destroy =
     forwardAndDrop pool msg
   onRequest pool msg@(Request_wl_shm_pool_resize size) = do
     -- Only the client owns the backing file, so only it grows it.
     onClient . liftIO . setFdSize pool.fd $ fromIntegral size
-    oldSize <- readIORef pool.size
-    oldPtr <- readIORef pool.ptr
-    liftIO $ munmap oldPtr (fromIntegral oldSize)
-    newPtr <- mapShmPool pool.fd size
-    atomicWriteIORef pool.ptr newPtr
-    atomicWriteIORef pool.size size
+    atomicWriteIORef pool.mapping =<< mapShmPool pool.fd size
     forwardMessage pool msg
 
   onEvent _ = \case {}
@@ -721,10 +709,8 @@ instance Global WlShm where
 instance Object WlShm where
   type IfaceOf WlShm = Wl_shm
   onRequest shm msg@(Request_wl_shm_create_pool poolId fd size) = do
-    sizeRef <- newIORef size
-    ptrRef <- newIORef =<< mapShmPool fd size
-    references <- newIORef 1
-    registerObject msg WlShmPool{wlid = poolId, fd, size = sizeRef, ptr = ptrRef, references}
+    mapping <- newIORef =<< mapShmPool fd size
+    registerObject msg WlShmPool{wlid = poolId, fd, mapping}
     forwardMessage shm msg
   onRequest shm msg@Request_wl_shm_release =
     forwardAndDrop shm msg
@@ -741,9 +727,7 @@ instance Object WlBuffer where
   onRequest buffer msg@Request_wl_buffer_destroy =
     forwardAndDrop buffer msg
 
-  onEvent buffer@WlBuffer{buffer = Buffer backend} msg@Event_wl_buffer_release = do
-    -- Only the compositor owns the backend resources.
-    onServer $ releaseBuffer backend
+  onEvent buffer msg@Event_wl_buffer_release =
     forwardMessage buffer msg
 
 -- }}}
@@ -942,7 +926,8 @@ instance Object WlSurface where
   onRequest surface msg@Request_wl_surface_destroy{} =
     forwardAndDrop surface msg
   onRequest surface msg@(Request_wl_surface_attach bufferId x y) = do
-    atomicModifyIORef' surface.pendingState $ \s -> (s{cuBuffer = Just bufferId, cuOffset = Just (x, y)}, ())
+    buffer <- for bufferId $ getInterface >=> maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|wl_surface: attach of a buffer that does not exist|]) pure
+    atomicModifyIORef' surface.pendingState $ \s -> (s{cuBuffer = Just buffer, cuOffset = Just (x, y)}, ())
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_damage x y w h) = do
     onClient $ logDebug "New clients should not use this request (wl_surface.damage). Instead damage can be posted with wl_surface.damage_buffer which uses buffer coordinates instead of surface coordinates."
