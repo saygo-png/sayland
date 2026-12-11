@@ -19,20 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # One known place for cabal's package index and store, so they can be cached.
       - name: Set cabal directory
         run: echo "CABAL_DIR=$RUNNER_TEMP/cabal" >> "$GITHUB_ENV"
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
-      - uses: nixbuild/nix-quick-install-action@master
+      - uses: nixbuild/nix-quick-install-action@v36
 
       - name: Restore cabal store
         id: cabal-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CABAL_DIR }}
           # The GHC version comes from flake.lock, the dependency versions from the freeze file.
@@ -52,13 +52,13 @@ jobs:
       # Saved even when the website fails, so the dependencies it built are kept.
       - name: Save cabal store
         if: always() && steps.cabal-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CABAL_DIR }}
           key: ${{ steps.cabal-cache.outputs.cache-primary-key }}
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./publish
 
@@ -71,4 +71,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

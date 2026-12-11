@@ -79,7 +79,7 @@
         '';
       };
 
-      # Minimum for building docs. For CI.
+      # Minimum for building docs and running tests. For CI.
       docs = pkgs.mkShell {
         packages = [
           pkgs.cabal-install

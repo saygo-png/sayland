@@ -1,0 +1,69 @@
+name: Tests
+
+on:
+  pull_request:
+  # Runs on main too, so pull requests can restore its cabal store. A pull request's own cache is only visible to it.
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set cabal directory
+        run: echo "CABAL_DIR=$RUNNER_TEMP/cabal" >> "$GITHUB_ENV"
+
+      - uses: nixbuild/nix-quick-install-action@v36
+
+      - name: Restore cabal store
+        id: cabal-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CABAL_DIR }}
+          key: cabal-${{ runner.os }}-tests-${{ hashFiles('flake.lock', 'cabal.project', 'cabal.project.freeze', '*.cabal') }}
+          # Falls back to the docs workflow's store, which has the package index and most of the dependencies.
+          restore-keys: |
+            cabal-${{ runner.os }}-tests-
+            cabal-${{ runner.os }}-
+
+      - name: Update package index
+        if: steps.cabal-cache.outputs.cache-hit != 'true'
+        run: nix develop .#docs --accept-flake-config --command cabal update
+
+      # Only the test suite and what it needs, not the demos or genHaddocks.
+      - name: Build dependencies
+        run: nix develop .#docs --accept-flake-config --command cabal build --enable-tests sayland:test:sayland-tests --only-dependencies
+
+      - name: Save cabal store
+        if: always() && steps.cabal-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CABAL_DIR }}
+          key: ${{ steps.cabal-cache.outputs.cache-primary-key }}
+
+      - name: Test
+        run: nix develop .#docs --accept-flake-config --command cabal test --enable-tests sayland-tests --test-show-details=direct
+
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - uses: nixbuild/nix-quick-install-action@v36
+
+      - name: Check formatting
+        run: nix fmt --accept-flake-config -- --ci
