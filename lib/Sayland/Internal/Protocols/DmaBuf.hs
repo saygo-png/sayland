@@ -11,6 +11,7 @@ import Control.Monad
 import Control.Monad.IO.Class (liftIO)
 import Data.Binary
 import Data.Bits (Bits (shiftL), (.|.))
+import Data.Unique (newUnique)
 import Foreign (Storable (peek), castPtr, nullPtr, plusPtr)
 import GHC.Exception
 import MMAP (mapShared, mkMmapFlags, mmap, protRead, protWrite)
@@ -39,10 +40,9 @@ data DmabufBuffer = DmabufBuffer
   , format :: Word32
   , modifier :: Word64
   , flags :: Enum_zwp_linux_buffer_params_v1_flags
+  , fdsOpen :: IORef ()
+  -- ^ The compositor closes the fds once this is garbage collected.
   }
-
-instance BufferBackend DmabufBuffer where
-  releaseBuffer DmabufBuffer{dmabufs} = liftIO $ forM_ dmabufs $ \Dmabuf{dmabufFd = fd} -> closeFd fd
 
 -- | The object implementing t'Zwp_linux_buffer_params_v1'.
 data ZwpLinuxBufferParamsV1 = ZwpLinuxBufferParamsV1 {wlid :: TObjectID Zwp_linux_buffer_params_v1, dmabufSet :: IORef [Dmabuf], paramsModifier :: IORef Word64, sampling_device :: IORef (Maybe WlArray)}
@@ -124,10 +124,13 @@ instance Object ZwpLinuxBufferParamsV1 where
   onRequest params msg@Request_zwp_linux_buffer_params_v1_create{} =
     forwardMessage params msg
   onRequest params msg@(Request_zwp_linux_buffer_params_v1_create_immed bufferId width height format flags) = do
-    onClient $ do
-      modifier <- readIORef params.paramsModifier
-      dmabufs <- atomicModifyIORef' params.dmabufSet ([],)
-      registerObject msg WlBuffer{wlid = bufferId, width, height, buffer = Buffer DmabufBuffer{..}}
+    modifier <- readIORef params.paramsModifier
+    dmabufs <- atomicModifyIORef' params.dmabufSet ([],)
+    fdsOpen <- newIORef ()
+    -- On the client the fds belong to the application.
+    onServer . void . liftIO . mkWeakIORef fdsOpen $ forM_ dmabufs (closeFd . (.dmabufFd))
+    identity <- liftIO newUnique
+    registerObject msg WlBuffer{wlid = bufferId, width, height, buffer = Buffer DmabufBuffer{..}, identity}
     forwardMessage params msg
   onRequest params msg@(Request_zwp_linux_buffer_params_v1_set_sampling_device dev) = do
     atomicWriteIORef params.sampling_device $ Just dev

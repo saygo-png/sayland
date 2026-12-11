@@ -5,17 +5,19 @@ module Integration (tests) where
 
 import Control.Concurrent (ThreadId, forkFinally, forkIO, killThread, threadDelay)
 import Control.Concurrent.STM (check)
-import Control.Exception (bracket, bracket_, try)
+import Control.Exception (IOException, bracket, bracket_, try)
 import Data.ByteString qualified as BS
 import Data.Map qualified as Map
-import Foreign (castPtr, peekArray)
-import GHC.IO.Handle (hFlush)
+import Data.Typeable (cast)
+import Foreign (castPtr, peekArray, withForeignPtr)
+import GHC.IO.Handle (hClose, hFlush)
 import Network.Socket (ShutdownCmd (ShutdownBoth), shutdown)
 import Relude hiding (hFlush)
 import Sayland
 import Sayland.Internal.Core (TObjectID (..), closeConnection, getConnectionEnv, queueRawMessage, sendMessage)
 import System.Directory (createDirectory, getTemporaryDirectory, removeDirectoryRecursive)
-import System.Posix (ShmOpenFlags (..), fdToHandle, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
+import System.Mem (performMajorGC)
+import System.Posix (FileID, ShmOpenFlags (..), dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
 import System.Random (randomIO)
 import System.Timeout (timeout)
 import Test.Tasty
@@ -28,6 +30,9 @@ tests =
     "Integration"
     [ testCase "the client binds globals the compositor advertises" bindsGlobals
     , testCase "a file descriptor reaches the compositor with its request" passesFd
+    , testCase "the compositor closes a pool's fd once the pool is destroyed, while its buffers live on" closesPoolFd
+    , testCase "the compositor closes a pool's fd once its client disconnects" closesPoolFdOnDisconnect
+    , testCase "a buffer keeps its pixels after its pool is destroyed" bufferOutlivesPool
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
     , testCase "the compositor reports a protocol violation to the client" reportsViolation
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
@@ -87,9 +92,85 @@ passesFd = withSession $ \s -> do
     compositorPool <- liftIO $ compositorObject s pool.wlid
     case compositorPool of
       Nothing -> liftIO $ assertFailure "the compositor has no wl_shm_pool"
-      Just (WlShmPool{ptr}) -> do
-        mapped <- readIORef ptr
-        liftIO $ peekArray size (castPtr mapped) >>= (@?= pixels)
+      Just (WlShmPool{mapping}) -> do
+        ShmMapping{ptr} <- readIORef mapping
+        liftIO $ withForeignPtr ptr (peekArray size . castPtr) >>= (@?= pixels)
+
+-- | The compositor closes a pool's fd once the pool is destroyed, even while its buffers live on.
+closesPoolFd :: Assertion
+closesPoolFd = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  _buffer <- newObject pool $ #create_buffer 0 4 4 16 #argb8888
+  roundtrip
+  (compositorFd, file) <- compositorPoolFd s pool
+  sendMsg pool #destroy
+  roundtrip
+  liftIO $ afterGC "the compositor did not close the pool's fd" (fdClosed compositorFd file)
+
+-- | The compositor frees what a client's objects held once the client disconnects, like a pool's fd.
+closesPoolFdOnDisconnect :: Assertion
+closesPoolFdOnDisconnect = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  _buffer <- newObject pool $ #create_buffer 0 4 4 16 #argb8888
+  roundtrip
+  (compositorFd, file) <- compositorPoolFd s pool
+  ClientEnv client <- ask
+  liftIO $ closeConnection client
+  atomically $ readTVar s.compositor.clients >>= check . Map.null
+  liftIO $ afterGC "the compositor did not close the pool's fd" (fdClosed compositorFd file)
+
+-- | The compositor's copy of a pool's fd, and the file it is open on.
+compositorPoolFd :: Session -> WlShmPool -> Wayland Client (Fd, FileID)
+compositorPoolFd s pool =
+  liftIO (compositorObject s pool.wlid) >>= \case
+    Nothing -> liftIO $ assertFailure "the compositor has no wl_shm_pool"
+    Just WlShmPool{fd} -> liftIO $ (fd,) . fileID <$> getFdStatus fd
+
+-- | Whether the fd is closed, or closed and its number reused for another file.
+fdClosed :: Fd -> FileID -> IO Bool
+fdClosed fd file = either (\(_ :: IOException) -> True) ((/= file) . fileID) <$> try (getFdStatus fd)
+
+-- | Destroying a pool does not unmap the memory of its buffers.
+bufferOutlivesPool :: Assertion
+bufferOutlivesPool = withSession $ \s -> withSharedMemory pixels $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd (fromIntegral $ length pixels)
+  buffer <- newObject pool $ #create_buffer 0 4 4 16 #argb8888
+  sendMsg pool #destroy
+  roundtrip
+  liftIO performMajorGC
+  liftIO (compositorObject s buffer.wlid) >>= \case
+    Just WlBuffer{buffer = Buffer b}
+      | Just ShmBuffer{mapping = ShmMapping{ptr}} <- cast b ->
+          liftIO $ withForeignPtr ptr (peekArray (length pixels) . castPtr) >>= (@?= pixels)
+    _ -> liftIO $ assertFailure "the compositor has no shm wl_buffer"
+  where
+    pixels = [1 .. 64] :: [Word8]
+
+-- | Run with a new shared memory file holding these bytes.
+withSharedMemory :: [Word8] -> (Fd -> Wayland Client a) -> Wayland Client a
+withSharedMemory bytes act = do
+  n :: Word32 <- liftIO randomIO
+  let name = "sayland-test-" <> show n
+      open = shmOpen name (ShmOpenFlags True True False True) (unionFileModes ownerReadMode ownerWriteMode)
+  env <- ask
+  liftIO . bracket open (const $ shmUnlink name) $ \fd -> do
+    setFdSize fd (fromIntegral $ length bytes)
+    handle <- fdToHandle =<< dup fd
+    BS.hPut handle (BS.pack bytes) >> hClose handle
+    usingReaderT env $ act fd
+
+-- | Run the garbage collector until a condition that a finalizer makes true holds.
+afterGC :: String -> IO Bool -> Assertion
+afterGC failure condition = go (100 :: Int)
+  where
+    go 0 = assertFailure failure
+    go n = do
+      performMajorGC
+      threadDelay 10_000
+      condition >>= bool (go (n - 1)) pass
 
 -- | A request this side checks and rejects throws `InvalidMessage`, and the connection carries on as if it was never made.
 rejectsOwnRequest :: Assertion
