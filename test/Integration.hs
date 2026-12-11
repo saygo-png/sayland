@@ -8,7 +8,7 @@ import Control.Concurrent.STM (check)
 import Control.Exception (bracket, bracket_, try)
 import Data.ByteString qualified as BS
 import Data.Map qualified as Map
-import Foreign (castPtr, peekArray)
+import Foreign (castPtr, peekArray, withForeignPtr)
 import GHC.IO.Handle (hFlush)
 import Network.Socket (ShutdownCmd (ShutdownBoth), shutdown)
 import Relude hiding (hFlush)
@@ -87,9 +87,9 @@ passesFd = withSession $ \s -> do
     compositorPool <- liftIO $ compositorObject s pool.wlid
     case compositorPool of
       Nothing -> liftIO $ assertFailure "the compositor has no wl_shm_pool"
-      Just (WlShmPool{ptr}) -> do
-        mapped <- readIORef ptr
-        liftIO $ peekArray size (castPtr mapped) >>= (@?= pixels)
+      Just (WlShmPool{mapping}) -> do
+        ShmMapping{ptr} <- readIORef mapping
+        liftIO $ withForeignPtr ptr (peekArray size . castPtr) >>= (@?= pixels)
 
 -- | A request this side checks and rejects throws `InvalidMessage`, and the connection carries on as if it was never made.
 rejectsOwnRequest :: Assertion
