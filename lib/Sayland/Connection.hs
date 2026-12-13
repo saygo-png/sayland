@@ -23,7 +23,7 @@ import Sayland.Internal.Protocols.Wayland.Generated
 import Sayland.Log
 import Sayland.Object (sendMsg)
 import Sayland.Wire
-import System.Posix (removeLink)
+import System.Posix (closeFd, removeLink)
 
 -- Listeners {{{
 
@@ -64,23 +64,26 @@ serveClient loop =
     throwIO e
 
 -- | Handle communication between a server and a client in provided socket, works both on the server and the client.
+-- File descriptors received for messages that never came are closed when it ends.
 clientLoop :: (KnownPerspective p) => Socket -> Wayland p ()
-clientLoop = clientLoop' ""
+clientLoop sock = do
+  wayland <- ask
+  env <- getConnectionEnv
+  liftIO $ runReaderT (go "") wayland `finally` (atomically (swapTVar env.fds []) >>= mapM_ closeFd)
   where
-    clientLoop' :: (KnownPerspective p) => BS.ByteString -> Socket -> Wayland p ()
-    clientLoop' bytes' sock = do
-      queue <- (.fdQueue) <$> getConnectionEnv
-      (bytes'', newFds) <- liftIO . peerGone $ recvChunk sock
-      -- Nothing to read from a stream socket means the peer closed it.
-      when (BS.null bytes'') $ throwIO Disconnected
-      atomically $ mapM_ (writeTQueue queue) newFds
-      let bytes = bytes' <> bytes''
-      case decodeMessage bytes of
-        Right (oid, opcode, x, y) -> do
-          handleMessage oid opcode x
-          clientLoop' y sock
-        Left Incomplete -> clientLoop' bytes sock
-        Left malformed -> throwIO malformed
+    -- Handles every whole message it has before reading more, which could block while the peer waits for an answer.
+    go :: (KnownPerspective p) => BS.ByteString -> Wayland p ()
+    go bytes = case decodeMessage bytes of
+      Right (oid, opcode, x, rest) -> handleMessage oid opcode x >> go rest
+      Left Incomplete -> do
+        env <- getConnectionEnv
+        (more, newFds) <- liftIO . peerGone $ recvChunk sock
+        -- Nothing to read from a stream socket means the peer closed it.
+        when (BS.null more) $ throwIO Disconnected
+        -- Forced, so appends don't pile up into nested thunks while the peer sends fds ahead of their messages.
+        atomically . modifyTVar' env.fds $ \queued -> let all' = queued <> newFds in length all' `seq` all'
+        go (bytes <> more)
+      Left malformed -> throwIO malformed
 
 -- | Deal with an inbound message. Checks if the `ObjectID` reference is valid.
 -- if it is valid, the work is handed to `dispatchWith`.
@@ -97,12 +100,16 @@ handleMessage oid' opcode msg = do
 dispatchWith :: (Message m) => (m -> Wayland p Outbox) -> AnyObjectID -> Word16 -> BS.ByteString -> Wayland p ()
 dispatchWith handle oid opcode msg = do
   env <- getConnectionEnv
-  fds <- atomically $ flushTQueue env.fdQueue
-  case runGetMessage opcode fds msg of
+  -- Decoding is pure, so the message takes its fds in one transaction.
+  decoded <- atomically $ do
+    fds <- readTVar env.fds
+    case runGetMessage opcode fds msg of
+      Left err -> pure $ Left err
+      Right (message, leftover) -> Right message <$ (writeTVar env.fds $! leftover)
+  case decoded of
     -- Malformed for the protocol: reported like a violation the handler found, which a server sends to the client.
     Left err -> throwIO . ProtocolError (Just oid) (errorCode Err_invalid_method) . Just . wlTextLossy . T.pack $ "malformed message with opcode " <> show opcode <> ": " <> show err
-    Right (message, leftover) -> do
-      void . atomically $ traverse (unGetTQueue env.fdQueue) (reverse leftover)
+    Right message -> do
       logMessage Received oid message
       handlers <- readIORef env.eventHandlers
       forM_ handlers $ \case
@@ -229,7 +236,7 @@ newConnectionEnv connectionSocket interfaceTable eventHandlers onRecoverable log
     FromServer _ -> 2 -- This is a server, the first ID a client allocates after wl_display.
   objects <- newTVarIO $ Map.singleton (toObjectID wlDisplayId) (SomeObject $ WlDisplay wlDisplayId)
   globals <- newIORef mempty
-  fdQueue <- atomically newTQueue
+  fds <- newTVarIO []
   pure ConnectionEnv{..}
 
 -- vim: foldmethod=marker

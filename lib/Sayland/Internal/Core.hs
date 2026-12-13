@@ -327,8 +327,8 @@ data ConnectionEnv (p :: Perspective) = ConnectionEnv
   -- ^ Table of interfaces supported by the client. This allows for adding in custom protocols.
   , eventHandlers :: IORef [EventHandler p]
   -- ^ Custom event handlers that run on received events.
-  , fdQueue :: TQueue Fd
-  -- ^ Stores file descriptors.
+  , fds :: TVar [Fd]
+  -- ^ File descriptors received but not yet taken by a message, oldest first.
   , onRecoverable :: OnRecoverable
   -- ^ What to do with this connection's `Recoverable` protocol violations.
   , logger :: Logger

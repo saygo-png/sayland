@@ -17,7 +17,7 @@ import Sayland
 import Sayland.Internal.Core (TObjectID (..), closeConnection, getConnectionEnv, queueRawMessage, sendMessage)
 import System.Directory (createDirectory, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Mem (performMajorGC)
-import System.Posix (FileID, ShmOpenFlags (..), dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
+import System.Posix (FileID, ShmOpenFlags (..), closeFd, dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
 import System.Random (randomIO)
 import System.Timeout (timeout)
 import Test.Tasty
@@ -33,6 +33,7 @@ tests =
     , testCase "the compositor closes a pool's fd once the pool is destroyed, while its buffers live on" closesPoolFd
     , testCase "the compositor closes a pool's fd once its client disconnects" closesPoolFdOnDisconnect
     , testCase "a buffer keeps its pixels after its pool is destroyed" bufferOutlivesPool
+    , testCase "fds sent ahead of their messages go to those messages in order" fdsAheadOfMessages
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
     , testCase "the compositor reports a protocol violation to the client" reportsViolation
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
@@ -148,6 +149,30 @@ bufferOutlivesPool = withSession $ \s -> withSharedMemory pixels $ \fd -> do
     _ -> liftIO $ assertFailure "the compositor has no shm wl_buffer"
   where
     pixels = [1 .. 64] :: [Word8]
+
+-- | One @create_pool@ carries the fds of the next ones too, which then carry none. Each pool still gets its own file.
+fdsAheadOfMessages :: Assertion
+fdsAheadOfMessages = withSession $ \s -> do
+  shm <- bindToInterface Wl_shm s.registry
+  env <- ask
+  liftIO . bracket (replicateM 100 sharedMemory) (mapM_ closeFd) $ \fds -> usingReaderT env $ do
+    pools <- replicateM (length fds) newObjectID
+    for_ (zip pools (fds : repeat [])) $ \(pool, carried) ->
+      queueRawMessage (toObjectID shm.wlid) 0 (putObjectID pool >> mapM_ (putWlFd . WlFd) carried >> putWlInt 64)
+    roundtrip
+    for_ (zip pools fds) $ \(pool, fd) -> liftIO $ do
+      file <- fileID <$> getFdStatus fd
+      compositorObject s (TObjectID $ FromClient pool) >>= \case
+        Just WlShmPool{fd = compositorFd} -> (fileID <$> getFdStatus compositorFd) >>= (@?= file)
+        Nothing -> assertFailure "the compositor has no wl_shm_pool"
+  where
+    sharedMemory = do
+      n :: Word32 <- randomIO
+      let name = "sayland-test-" <> show n
+      fd <- shmOpen name (ShmOpenFlags True True False True) (unionFileModes ownerReadMode ownerWriteMode)
+      shmUnlink name
+      setFdSize fd 64
+      pure fd
 
 -- | Run with a new shared memory file holding these bytes.
 withSharedMemory :: [Word8] -> (Fd -> Wayland Client a) -> Wayland Client a
