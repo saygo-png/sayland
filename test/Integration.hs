@@ -39,6 +39,7 @@ tests =
     , testCase "the compositor rejects shrinking a pool" rejectsShrinkingPool
     , testCase "the compositor rejects a pool of size 0" rejectsEmptyPool
     , testCase "the compositor rejects a pool whose fd can't be mapped" rejectsUnmappableFd
+    , testCase "dmabuf planes may use any modifier, as long as it is the same one" dmabufModifiers
     , testCase "fds sent ahead of their messages go to those messages in order" fdsAheadOfMessages
     , testCase "the client reads the dmabuf format table the compositor sends" readsFormatTable
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
@@ -253,6 +254,19 @@ rejectsUnmappableFd = withSession $ \s -> do
   liftIO . bracket createPipe (\(r, w) -> closeFd r >> closeFd w) $ \(readEnd, _) -> usingReaderT env $ do
     sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) readEnd 64) shm.wlid
     liftIO $ expectErrorOn s (toObjectID shm.wlid) Enum_wl_shm_error_invalid_fd
+
+-- | Planes with a modifier other than 0 are accepted, and planes with different modifiers are refused.
+dmabufModifiers :: Assertion
+dmabufModifiers = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  dmabuf <- bindToInterface Zwp_linux_dmabuf_v1 s.registry
+  params <- newObject dmabuf #create_params
+  sendMsg params $ #add fd 0 0 16 0x0100_0000 1
+  sendMsg params $ #add fd 1 0 16 0x0100_0000 1
+  roundtrip
+  differing <- (Nothing <$ sendMsg params (#add fd 2 0 16 0 0)) `catchW` \(e :: InvalidMessage) -> pure (Just e)
+  liftIO $ assertBool "a plane with a different modifier was sent" (isJust differing)
+  roundtrip
+  liftIO $ tryReadMVar s.clientLoopEnded >>= \ended -> assertBool ("the connection ended: " <> show ended) (isNothing ended)
 
 -- | Run with a new shared memory file holding these bytes.
 withSharedMemory :: [Word8] -> (Fd -> Wayland Client a) -> Wayland Client a
