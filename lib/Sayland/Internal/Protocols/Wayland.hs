@@ -287,13 +287,13 @@ data WlDataDevice = WlDataDevice
   { wlid :: TObjectID Wl_data_device
   , sources :: IORef [TObjectID Wl_data_source]
   , offers :: IORef [TObjectID Wl_data_offer]
-  , dnd :: MVar Dnd
+  , dnd :: TVar (Maybe Dnd)
   -- ^ a Drag and Drop session
-  , dndClient :: MVar DndClient
+  , dndClient :: TVar (Maybe DndClient)
   -- ^ a Drag and Drop client session
-  , selection :: MVar Selection
+  , selection :: TVar (Maybe Selection)
   -- ^ selection session
-  , selectionClient :: MVar SelectionClient
+  , selectionClient :: TVar (Maybe SelectionClient)
   , seat :: TObjectID Wl_seat
   }
 
@@ -861,25 +861,22 @@ instance Object WlDataDevice where
   onRequest device msg@(Request_wl_data_device_start_drag source origin icon grabSerial) = do
     let dnd = Dnd{source, origin, icon, grabSerial}
     onClient $ do
-      isEmpty <- liftIO $ isEmptyMVar device.dnd
-      unless isEmpty $ error "tried starting drag while during one"
-      putMVar device.dnd dnd
+      started <- atomically $ readTVar device.dnd >>= maybe (True <$ writeTVar device.dnd (Just dnd)) (const $ pure False)
+      unless started $ error "tried starting drag while during one"
       handSourceOver source
     onServer $ do
-      tryTakeMVar_ device.dnd
       maybe (pure Nothing) getInterface icon >>= \case
-        Nothing -> putMVar device.dnd dnd
+        Nothing -> atomically . writeTVar device.dnd $ Just dnd
         Just x -> do
           SurfaceRole role <- readIORef x.role
           case cast role of
             Just () -> do
               atomicWriteIORef x.role $ SurfaceRole $ DndIcon dnd
-              putMVar device.dnd dnd
+              atomically . writeTVar device.dnd $ Just dnd
             Nothing -> protocolViolation Unrecoverable msg device Enum_wl_data_device_error_role [wl|start_drag: icon surface already has a role|]
     forwardMessage device msg
   onRequest device msg@(Request_wl_data_device_set_selection source eventSerial) = do
-    tryTakeMVar_ device.selection
-    putMVar device.selection Selection{source, eventSerial}
+    atomically . writeTVar device.selection $ Just Selection{source, eventSerial}
     onClient $ handSourceOver source
     forwardMessage device msg
   onRequest device msg@Request_wl_data_device_release =
@@ -895,21 +892,22 @@ instance Object WlDataDevice where
     registerObject msg WlDataOffer{wlid = offerId, offer_data_device = device.wlid, ..}
     forwardMessage device msg
   onEvent device msg@(Event_wl_data_device_enter enterSerial target x y offer) = do
-    tryTakeMVar_ device.dndClient
-    putMVar device.dndClient DndClient{target, dndPosition = (x, y), offer, enterSerial}
+    atomically . writeTVar device.dndClient $ Just DndClient{target, dndPosition = (x, y), offer, enterSerial}
     forwardMessage device msg
   onEvent device msg@Event_wl_data_device_leave = do
-    tryTakeMVar_ device.dndClient
+    atomically $ writeTVar device.dndClient Nothing
     forwardMessage device msg
   onEvent device msg@(Event_wl_data_device_motion _ x y) = do
-    liftIO $ modifyMVar_ device.dndClient $ \session -> pure session{dndPosition = (x, y)}
+    moved <- atomically . stateTVar device.dndClient $ \case
+      Just session -> (True, Just session{dndPosition = (x, y)})
+      Nothing -> (False, Nothing)
+    unless moved $ protocolViolation Unrecoverable msg wlDisplayId Err_invalid_method [wl|wl_data_device: motion without enter|]
     forwardMessage device msg
   onEvent device msg@Event_wl_data_device_drop = do
-    tryTakeMVar_ device.dndClient
+    atomically $ writeTVar device.dndClient Nothing
     forwardMessage device msg
   onEvent device msg@(Event_wl_data_device_selection offer) = do
-    tryTakeMVar_ device.selectionClient
-    putMVar device.selectionClient SelectionClient{offer}
+    atomically . writeTVar device.selectionClient $ Just SelectionClient{offer}
     forwardMessage device msg
 
 -- }}}
@@ -930,10 +928,10 @@ instance Object WlDataDeviceManager where
   onRequest mgr msg@(Request_wl_data_device_manager_get_data_device deviceId seat) = do
     sources <- newIORef []
     offers <- newIORef []
-    dnd <- newEmptyMVar
-    dndClient <- newEmptyMVar
-    selection <- newEmptyMVar
-    selectionClient <- newEmptyMVar
+    dnd <- newTVarIO Nothing
+    dndClient <- newTVarIO Nothing
+    selection <- newTVarIO Nothing
+    selectionClient <- newTVarIO Nothing
     registerObject msg WlDataDevice{wlid = deviceId, ..}
     forwardMessage mgr msg
   onRequest mgr msg@Request_wl_data_device_manager_release =

@@ -40,6 +40,8 @@ tests =
     , testCase "the compositor rejects a pool of size 0" rejectsEmptyPool
     , testCase "the compositor rejects a pool whose fd can't be mapped" rejectsUnmappableFd
     , testCase "dmabuf planes may use any modifier, as long as it is the same one" dmabufModifiers
+    , testCase "a drag-and-drop motion without an enter ends the client's connection" rejectsMotionWithoutEnter
+    , testCase "threads setting the selection at once don't deadlock" concurrentSelections
     , testCase "fds sent ahead of their messages go to those messages in order" fdsAheadOfMessages
     , testCase "the client reads the dmabuf format table the compositor sends" readsFormatTable
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
@@ -267,6 +269,33 @@ dmabufModifiers = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
   liftIO $ assertBool "a plane with a different modifier was sent" (isJust differing)
   roundtrip
   liftIO $ tryReadMVar s.clientLoopEnded >>= \ended -> assertBool ("the connection ended: " <> show ended) (isNothing ended)
+
+-- | Sent raw, as the compositor's own check refuses it.
+rejectsMotionWithoutEnter :: Assertion
+rejectsMotionWithoutEnter = withSession $ \s -> do
+  seat <- bindToInterface Wl_seat s.registry
+  manager <- bindToInterface Wl_data_device_manager s.registry
+  device <- newObject manager $ #get_data_device seat.wlid
+  roundtrip
+  liftIO . asCompositor s $ sendMessage (Event_wl_data_device_motion 0 (WlFixed 0) (WlFixed 0)) device.wlid
+  ended <- liftIO . timeout 5_000_000 $ takeMVar s.clientLoopEnded
+  liftIO $ case fromException =<< ended of
+    Just (_ :: ProtocolError) -> pass
+    Nothing -> assertFailure $ "the connection did not end with a protocol error: " <> show ended
+
+concurrentSelections :: Assertion
+concurrentSelections = withSession $ \s -> do
+  seat <- bindToInterface Wl_seat s.registry
+  manager <- bindToInterface Wl_data_device_manager s.registry
+  device <- newObject manager $ #get_data_device seat.wlid
+  env <- ask
+  let setSelections = usingReaderT env . replicateM_ 2000 . sendMsg device $ #set_selection Nothing 0
+  threads <- liftIO . replicateM 2 $ do
+    done <- newEmptyMVar
+    void $ forkFinally setSelections (putMVar done)
+    pure done
+  finished <- liftIO . timeout 5_000_000 $ mapM_ (takeMVar >=> either (assertFailure . displayException) pure) threads
+  liftIO $ assertBool "the threads deadlocked" (isJust finished)
 
 -- | Run with a new shared memory file holding these bytes.
 withSharedMemory :: [Word8] -> (Fd -> Wayland Client a) -> Wayland Client a
