@@ -4,7 +4,7 @@
 module Sayland.Connection (module Sayland.Connection) where
 
 import Control.Concurrent (forkFinally, killThread, myThreadId, threadDelay, throwTo)
-import Control.Exception (AsyncException (ThreadKilled), IOException, bracket, catch, displayException, finally, fromException)
+import Control.Exception (AsyncException (ThreadKilled), IOException, bracket, bracketOnError, catch, displayException, finally, fromException, onException)
 import Control.Monad
 import Control.Monad.IO.Class
 import Control.Monad.Reader
@@ -195,9 +195,11 @@ waylandServerSetup protocolTable =
 -- | Create a server listening on a new socket at the given path.
 waylandListen :: ProtocolTable -> FilePath -> IO ServerEnv
 waylandListen protocolTable socketPath = do
-  listenSocket <- socket AF_UNIX Stream defaultProtocol
-  bind listenSocket $ SockAddrUnix socketPath
-  listen listenSocket 5
+  listenSocket <- bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \sock -> do
+    bind sock $ SockAddrUnix socketPath
+    -- The file is the server's once bound, so it goes too if listening fails.
+    listen sock 5 `onException` removeLink socketPath
+    pure sock
   clients <- newTVarIO mempty
   clientSerial <- newTVarIO 0
   eventHandlers <- newIORef mempty
@@ -218,8 +220,7 @@ waylandServerClose env = do
 -- | Connect to the compositor socket at the given path.
 waylandConnect :: ProtocolTable -> FilePath -> IO (WaylandEnv Client)
 waylandConnect protocolTable path = do
-  sock <- socket AF_UNIX Stream defaultProtocol
-  connect sock $ SockAddrUnix path
+  sock <- bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \sock -> sock <$ connect sock (SockAddrUnix path)
   eventHandlers <- newIORef mempty
   ClientEnv <$> (newConnectionEnv sock (Map.fromList protocolTable) eventHandlers Reject =<< defaultLogger Client)
 
