@@ -13,8 +13,7 @@ import Data.Binary
 import Data.Bits (Bits (shiftL), (.|.))
 import Data.Unique (newUnique)
 import Foreign (Storable (peek), castPtr, nullPtr, plusPtr)
-import GHC.Exception
-import MMAP (mapPrivate, mkMmapFlags, mmap, munmap, protRead)
+import MMAP (MmapException (..), mapPrivate, mkMmapFlags, mmap, munmap, protRead)
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.DmaBuf.Generated
@@ -116,9 +115,14 @@ instance Object ZwpLinuxBufferParamsV1 where
     forwardAndDrop params msg
   onRequest params msg@(Request_zwp_linux_buffer_params_v1_add dmabufFd dmabufPlaneIdx dmabufOffset dmabufStride modifier_hi modifier_lo) = do
     let dmabufModifier :: Word64 = shiftL (fromIntegral modifier_hi) 32 .|. fromIntegral modifier_lo
-    modifier <- readIORef params.paramsModifier
-    unless (dmabufModifier == modifier)
-      $ protocolViolation Unrecoverable msg params Enum_zwp_linux_buffer_params_v1_error_invalid_format [wl|zwp_linux_buffer_params_v1.add: invalid format|]
+    -- The first plane sets the modifier, and every other plane must use the same one.
+    planes <- readIORef params.dmabufSet
+    if null planes
+      then atomicWriteIORef params.paramsModifier dmabufModifier
+      else do
+        modifier <- readIORef params.paramsModifier
+        unless (dmabufModifier == modifier)
+          $ protocolViolation Unrecoverable msg params Enum_zwp_linux_buffer_params_v1_error_invalid_format [wl|zwp_linux_buffer_params_v1.add: all planes must use the same modifier|]
     atomicModifyIORef' params.dmabufSet $ \ds -> (Dmabuf{dmabufFd, dmabufOffset, dmabufStride, dmabufPlaneIdx} : ds, ())
     forwardMessage params msg
   onRequest params msg@Request_zwp_linux_buffer_params_v1_create{} =
@@ -178,7 +182,7 @@ instance Object ZwpLinuxDmabufFeedbackV1 where
                      in go (entries - 1) []
       result <- liftIO $ try readTable `finally` closeFd fd
       case result of
-        Left (e :: SomeException) -> logWarn ("could not read the dmabuf format table: " <> displayException e)
+        Left MmapException -> logWarn "could not map the dmabuf format table"
         Right formatTable -> atomicModifyIORef' feedback.pendingFeedbackState $ (,()) . (\x -> x{formatTable})
     forwardMessage feedback msg
   onEvent feedback msg@(Event_zwp_linux_dmabuf_feedback_v1_main_device _) = do
