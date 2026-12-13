@@ -30,7 +30,7 @@ sendEncoded sock oid opcode body fds = case fds of
 -- | Receive some bytes, and any file descriptors sent along with them.
 recvChunk :: Socket -> IO (BS.ByteString, [Fd])
 recvChunk sock = do
-  (_, bytes, cmsgs, _flags) <- recvMsg sock 8 4096 mempty
+  (_, bytes, cmsgs, _flags) <- recvMsg sock 4096 4096 mempty
   fds <- concat <$> traverse (decodeFds . cmsgData) (filter (\x -> cmsgId x == CmsgIdFds) cmsgs)
   pure (bytes, fds)
 
