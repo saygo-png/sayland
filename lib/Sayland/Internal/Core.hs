@@ -569,19 +569,21 @@ writeLoop logger client env = do
         readTVar env.sending >>= \case
           Closing -> writeTVar env.sending Stopped $> Nothing
           _ -> retry
-  for_ next $ \message -> do
-    sent <- try . (`finally` discard message) $ do
-      when (LogDebug >= logger.minLevel) . logger.writeMessage Sent client $ message.shown
-      peerGone $ sendEncoded env.connectionSocket message.target message.opcode message.body message.fds
-    case sent of
-      Right () -> writeLoop logger client env
-      Left (e :: SomeException) -> do
-        -- What was queued after the message that failed will not be sent either.
-        unsent <- atomically $ writeTVar env.sending Stopped >> flushTQueue env.sendQueue
-        for_ unsent discard
-        case fromException e of
-          Just Disconnected -> pass
-          _ -> logWith logger LogError client $ "sending failed: " <> displayException e
+  case next of
+    Nothing -> pass
+    Just message -> do
+      sent <- try . (`finally` discard message) $ do
+        when (LogDebug >= logger.minLevel) . logger.writeMessage Sent client $ message.shown
+        peerGone $ sendEncoded env.connectionSocket message.target message.opcode message.body message.fds
+      case sent of
+        Right () -> writeLoop logger client env
+        Left (e :: SomeException) -> do
+          -- What was queued after the message that failed will not be sent either.
+          unsent <- atomically $ writeTVar env.sending Stopped >> flushTQueue env.sendQueue
+          for_ unsent discard
+          case fromException e of
+            Just Disconnected -> pass
+            _ -> logWith logger LogError client $ "sending failed: " <> displayException e
 
 -- | Close a connection: stop taking messages, wait for the writer thread to send what is queued, then close the socket.
 -- Threads sending afterwards get `Disconnected`. Closing a connection again does nothing.
