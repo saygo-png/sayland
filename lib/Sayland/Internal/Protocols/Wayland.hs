@@ -8,6 +8,7 @@
 module Sayland.Internal.Protocols.Wayland (module Sayland.Internal.Protocols.Wayland) where
 
 import Control.Applicative ((<|>))
+import Control.Exception (try)
 import Control.Monad
 import Control.Monad.IO.Class
 import Data.Bifunctor (bimap)
@@ -30,7 +31,7 @@ import Foreign (ForeignPtr, nullPtr)
 import Foreign.Concurrent qualified as Concurrent
 import GHC.IORef (atomicSwapIORef)
 import GHC.TypeError
-import MMAP (mapShared, mkMmapFlags, mmap, munmap, protRead, protWrite)
+import MMAP (MmapException (..), mapShared, mkMmapFlags, mmap, munmap, protRead, protWrite)
 import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
@@ -467,6 +468,15 @@ mapShmPool fd size = liftIO $ do
   ptr <- Concurrent.newForeignPtr raw $ munmap raw (fromIntegral size)
   pure ShmMapping{ptr, size}
 
+-- | `mapShmPool`, reporting a failed @mmap@ as @invalid_fd@ after running the given cleanup.
+mapShmPoolOr :: (Message m, ToObjectID o) => m -> o -> Wayland p () -> Fd -> Int32 -> Wayland p ShmMapping
+mapShmPoolOr msg o cleanup fd size =
+  liftIO (try $ mapShmPool fd size) >>= \case
+    Right mapping -> pure mapping
+    Left MmapException -> do
+      cleanup
+      protocolViolation Unrecoverable msg o Enum_wl_shm_error_invalid_fd [wl|mmap failed|]
+
 -- | The parent of a surface with a synchronized subsurface role, whose commits wait for the parent's.
 synchronizedParent :: WlSurface -> Wayland p (Maybe WlSurface)
 synchronizedParent surface = do
@@ -685,6 +695,18 @@ instance Object WlShmPool where
   type IfaceOf WlShmPool = Wl_shm_pool
   onRequest pool msg@(Request_wl_shm_pool_create_buffer bufId offset width height stride format) = do
     mapping <- readIORef pool.mapping
+    -- Only the formats every compositor supports, as sayland advertises no others. Both have 4 bytes per pixel.
+    unless (format `elem` [Enum_wl_shm_format_argb8888, Enum_wl_shm_format_xrgb8888])
+      . protocolViolation Unrecoverable msg pool Enum_wl_shm_error_invalid_format
+      . wlTextLossy
+      $ "unsupported format " <> T.show format
+    -- The buffer must lie inside the pool, its last row included, so a stride must hold a row of pixels.
+    -- In Integer, so it can't overflow.
+    let end = toInteger offset + toInteger stride * toInteger height
+    when (width <= 0 || height <= 0 || offset < 0 || toInteger stride < 4 * toInteger width || end > toInteger mapping.size)
+      . protocolViolation Unrecoverable msg pool Enum_wl_shm_error_invalid_stride
+      . wlTextLossy
+      $ "invalid buffer: offset " <> T.show offset <> ", " <> T.show width <> "x" <> T.show height <> ", stride " <> T.show stride <> " in a pool of " <> T.show mapping.size <> " bytes"
     identity <- liftIO newUnique
     registerObject
       msg
@@ -699,9 +721,11 @@ instance Object WlShmPool where
   onRequest pool msg@Request_wl_shm_pool_destroy =
     forwardAndDrop pool msg
   onRequest pool msg@(Request_wl_shm_pool_resize size) = do
+    current <- readIORef pool.mapping
+    when (size < current.size) $ protocolViolation Unrecoverable msg pool Enum_wl_shm_error_invalid_fd [wl|wl_shm_pool.resize: a pool can only grow|]
     -- Only the client owns the backing file, so only it grows it.
     onClient . liftIO . setFdSize pool.fd $ fromIntegral size
-    atomicWriteIORef pool.mapping =<< mapShmPool pool.fd size
+    atomicWriteIORef pool.mapping =<< mapShmPoolOr msg pool pass pool.fd size
     forwardMessage pool msg
 
   onEvent _ = \case {}
@@ -715,7 +739,12 @@ instance Global WlShm where
 instance Object WlShm where
   type IfaceOf WlShm = Wl_shm
   onRequest shm msg@(Request_wl_shm_create_pool poolId fd size) = do
-    mapping <- newIORef =<< mapShmPool fd size
+    -- Nothing else will close the fd the server was sent if the pool isn't made.
+    let closeSentFd = onServer . liftIO $ closeFd fd
+    when (size <= 0) $ do
+      closeSentFd
+      protocolViolation Unrecoverable msg shm Enum_wl_shm_error_invalid_stride [wl|wl_shm.create_pool: the size must be positive|]
+    mapping <- newIORef =<< mapShmPoolOr msg shm closeSentFd fd size
     -- On the client the fd belongs to the application.
     onServer . void . liftIO . mkWeakIORef mapping $ closeFd fd
     registerObject msg WlShmPool{wlid = poolId, fd, mapping}

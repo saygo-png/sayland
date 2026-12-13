@@ -17,7 +17,7 @@ import Sayland
 import Sayland.Internal.Core (TObjectID (..), closeConnection, getConnectionEnv, queueRawMessage, sendMessage)
 import System.Directory (createDirectory, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Mem (performMajorGC)
-import System.Posix (FileID, ShmOpenFlags (..), closeFd, dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
+import System.Posix (FileID, ShmOpenFlags (..), closeFd, createPipe, dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
 import System.Random (randomIO)
 import System.Timeout (timeout)
 import Test.Tasty
@@ -33,6 +33,12 @@ tests =
     , testCase "the compositor closes a pool's fd once the pool is destroyed, while its buffers live on" closesPoolFd
     , testCase "the compositor closes a pool's fd once its client disconnects" closesPoolFdOnDisconnect
     , testCase "a buffer keeps its pixels after its pool is destroyed" bufferOutlivesPool
+    , testCase "the compositor rejects a buffer that runs past the end of its pool" rejectsBufferPastPool
+    , testCase "the compositor rejects a stride too small for a row of the buffer's pixels" rejectsShortStride
+    , testCase "the compositor rejects a buffer in a format it does not advertise" rejectsUnadvertisedFormat
+    , testCase "the compositor rejects shrinking a pool" rejectsShrinkingPool
+    , testCase "the compositor rejects a pool of size 0" rejectsEmptyPool
+    , testCase "the compositor rejects a pool whose fd can't be mapped" rejectsUnmappableFd
     , testCase "fds sent ahead of their messages go to those messages in order" fdsAheadOfMessages
     , testCase "the client reads the dmabuf format table the compositor sends" readsFormatTable
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
@@ -196,6 +202,57 @@ readsFormatTable = withSession $ \s -> withSharedMemory (concatMap entry formats
     formats = [(0x34325241, 0), (0x34325258, 0x00ff_ffff_ffff_ffff)] :: [(Word32, Word64)]
     entry (format, modifier) = bytes 4 (toInteger format) <> replicate 4 0 <> bytes 8 (toInteger modifier)
     bytes n x = [fromInteger $ (x `div` (256 ^ i)) `mod` 256 | i <- [0 .. n - 1 :: Int]]
+
+-- | Sent raw from here on, as this side's own checks refuse them before they are sent.
+rejectsBufferPastPool :: Assertion
+rejectsBufferPastPool = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  buffer <- newObjectID
+  -- 5 rows of 16 bytes need 80 bytes.
+  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 5 16 #argb8888) pool.wlid
+  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_stride
+
+-- | 16 rows of 4 bytes fit in 64 bytes, but the last row of 4 argb8888 pixels would end at byte 76.
+rejectsShortStride :: Assertion
+rejectsShortStride = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  buffer <- newObjectID
+  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 16 4 #argb8888) pool.wlid
+  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_stride
+
+rejectsUnadvertisedFormat :: Assertion
+rejectsUnadvertisedFormat = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  buffer <- newObjectID
+  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 4 16 #abgr8888) pool.wlid
+  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_format
+
+rejectsShrinkingPool :: Assertion
+rejectsShrinkingPool = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  sendMessage (Request_wl_shm_pool_resize 32) pool.wlid
+  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_fd
+
+rejectsEmptyPool :: Assertion
+rejectsEmptyPool = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObjectID
+  sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) fd 0) shm.wlid
+  liftIO $ expectErrorOn s (toObjectID shm.wlid) Enum_wl_shm_error_invalid_stride
+
+-- | A pipe can't be mapped.
+rejectsUnmappableFd :: Assertion
+rejectsUnmappableFd = withSession $ \s -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObjectID
+  env <- ask
+  liftIO . bracket createPipe (\(r, w) -> closeFd r >> closeFd w) $ \(readEnd, _) -> usingReaderT env $ do
+    sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) readEnd 64) shm.wlid
+    liftIO $ expectErrorOn s (toObjectID shm.wlid) Enum_wl_shm_error_invalid_fd
 
 -- | Run with a new shared memory file holding these bytes.
 withSharedMemory :: [Word8] -> (Fd -> Wayland Client a) -> Wayland Client a
@@ -641,11 +698,15 @@ compositorObject s = asCompositor s . getInterface
 
 -- | The client's connection ends with a @wl_display.error@ about the display, with this code.
 expectProtocolError :: Session -> Enum_wl_display_error -> Assertion
-expectProtocolError s code = do
+expectProtocolError s = expectErrorOn s (toObjectID s.display.wlid)
+
+-- | The client's connection ends with a @wl_display.error@ about this object, with this code.
+expectErrorOn :: (ErrorCode e) => Session -> AnyObjectID -> e -> Assertion
+expectErrorOn s object code = do
   ended <- takeMVar s.clientLoopEnded
   case fromException ended of
     Just (e :: ProtocolError) -> do
-      e.object @?= Just (toObjectID s.display.wlid)
+      e.object @?= Just object
       e.code @?= errorCode code
     Nothing -> assertFailure $ "the connection ended with something else: " <> displayException ended
 
