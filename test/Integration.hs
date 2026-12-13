@@ -34,6 +34,7 @@ tests =
     , testCase "the compositor closes a pool's fd once its client disconnects" closesPoolFdOnDisconnect
     , testCase "a buffer keeps its pixels after its pool is destroyed" bufferOutlivesPool
     , testCase "fds sent ahead of their messages go to those messages in order" fdsAheadOfMessages
+    , testCase "the client reads the dmabuf format table the compositor sends" readsFormatTable
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
     , testCase "the compositor reports a protocol violation to the client" reportsViolation
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
@@ -58,7 +59,7 @@ tests =
     ]
 
 table :: ProtocolTable
-table = waylandTable <> xdg_shellTable <> fifo_v1Table
+table = waylandTable <> xdg_shellTable <> fifo_v1Table <> linux_dmabuf_v1Table
 
 -- | The client binds some globals. The objects it then creates exist on the compositor too.
 bindsGlobals :: Assertion
@@ -173,6 +174,28 @@ fdsAheadOfMessages = withSession $ \s -> do
       shmUnlink name
       setFdSize fd 64
       pure fd
+
+-- | Each entry of the table is a u32 format, 4 bytes of padding and a u64 modifier, little endian on this machine.
+readsFormatTable :: Assertion
+readsFormatTable = withSession $ \s -> withSharedMemory (concatMap entry formats) $ \fd -> do
+  dmabuf <- bindToInterface Zwp_linux_dmabuf_v1 s.registry
+  feedback <- newObject dmabuf #get_default_feedback
+  roundtrip
+  liftIO
+    . asCompositor s
+    $ getInterface feedback.wlid
+    >>= \case
+      Nothing -> liftIO $ assertFailure "the compositor has no zwp_linux_dmabuf_feedback_v1"
+      Just compositorFeedback -> do
+        sendMsg compositorFeedback $ Event_zwp_linux_dmabuf_feedback_v1_format_table fd (fromIntegral $ 16 * length formats)
+        sendMsg compositorFeedback Event_zwp_linux_dmabuf_feedback_v1_done
+  roundtrip
+  received <- readIORef feedback.feedbackState
+  liftIO $ received.formatTable @?= formats
+  where
+    formats = [(0x34325241, 0), (0x34325258, 0x00ff_ffff_ffff_ffff)] :: [(Word32, Word64)]
+    entry (format, modifier) = bytes 4 (toInteger format) <> replicate 4 0 <> bytes 8 (toInteger modifier)
+    bytes n x = [fromInteger $ (x `div` (256 ^ i)) `mod` 256 | i <- [0 .. n - 1 :: Int]]
 
 -- | Run with a new shared memory file holding these bytes.
 withSharedMemory :: [Word8] -> (Fd -> Wayland Client a) -> Wayland Client a

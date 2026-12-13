@@ -6,7 +6,7 @@
 -- | Description: Internals of Sayland.Protocols.DmaBuf
 module Sayland.Internal.Protocols.DmaBuf (module Sayland.Internal.Protocols.DmaBuf) where
 
-import Control.Exception (try)
+import Control.Exception (bracket, finally, try)
 import Control.Monad
 import Control.Monad.IO.Class (liftIO)
 import Data.Binary
@@ -14,7 +14,7 @@ import Data.Bits (Bits (shiftL), (.|.))
 import Data.Unique (newUnique)
 import Foreign (Storable (peek), castPtr, nullPtr, plusPtr)
 import GHC.Exception
-import MMAP (mapShared, mkMmapFlags, mmap, protRead, protWrite)
+import MMAP (mapPrivate, mkMmapFlags, mmap, munmap, protRead)
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.DmaBuf.Generated
@@ -155,27 +155,32 @@ instance Object ZwpLinuxDmabufFeedbackV1 where
     fstate <- readIORef feedback.pendingFeedbackState
     atomicWriteIORef feedback.feedbackState fstate
     forwardMessage feedback msg
-  onEvent feedback (Event_zwp_linux_dmabuf_feedback_v1_format_table fd size) = do
-    result <-
-      liftIO
-        $ try
-        $ mmap
-          nullPtr
-          (fromIntegral size)
-          (protRead <> protWrite)
-          (mkMmapFlags mapShared mempty)
-          fd
-          0
-    ptr <- case result of
-      Left (e :: SomeException) -> error $ "mmap failed: " ++ show e
-      Right ptr' -> pure ptr'
-    formatTable <- liftIO $ forM [0 .. fromIntegral size `div` 16] $ \n -> do
-      let ptr' = ptr `plusPtr` (16 * n)
-      format :: Word32 <- peek $ castPtr ptr'
-      _ :: Word32 <- peek (ptr' `plusPtr` 32)
-      modifier :: Word64 <- peek (ptr' `plusPtr` 64)
-      pure (format, modifier)
-    atomicModifyIORef' feedback.pendingFeedbackState $ (,mempty) . (\x -> x{formatTable})
+  onEvent feedback msg@(Event_zwp_linux_dmabuf_feedback_v1_format_table fd size) = do
+    -- The client reads the table and closes the fd. The compositor only sends it.
+    onClient $ do
+      -- The compositor shares the table read-only. Each entry is a u32 format, 4 bytes of padding, then a u64 modifier.
+      let entries = fromIntegral size `div` 16
+          readTable
+            | entries == 0 = pure []
+            | otherwise =
+                bracket
+                  (mmap nullPtr (fromIntegral size) protRead (mkMmapFlags mapPrivate mempty) fd 0)
+                  (\ptr -> munmap ptr (fromIntegral size))
+                  $ \ptr ->
+                    -- From the last entry back, so the list is built without a stack frame per entry.
+                    let go n table
+                          | n < 0 = pure table
+                          | otherwise = do
+                              let entry = ptr `plusPtr` (16 * n)
+                              format <- peek $ castPtr entry
+                              modifier <- peek $ entry `plusPtr` 8
+                              go (n - 1) ((format, modifier) : table)
+                     in go (entries - 1) []
+      result <- liftIO $ try readTable `finally` closeFd fd
+      case result of
+        Left (e :: SomeException) -> logWarn ("could not read the dmabuf format table: " <> displayException e)
+        Right formatTable -> atomicModifyIORef' feedback.pendingFeedbackState $ (,()) . (\x -> x{formatTable})
+    forwardMessage feedback msg
   onEvent feedback msg@(Event_zwp_linux_dmabuf_feedback_v1_main_device _) = do
     stubDeprecated feedback msg -- deprecated since v6
     forwardMessage feedback msg
