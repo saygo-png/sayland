@@ -190,6 +190,10 @@ test-suite sayland-tests
   type: exitcode-stdio-1.0
   main-is: Main.hs
   hs-source-dirs: test
+  -- A small stack limit, so a loop that grows the stack with every message fails the tests.
+  -- The stack grows in chunks (-kc) and the limit is only checked per chunk, so the chunks must be small too.
+  -- 16k fits about 400 frames, twice what the tests need.
+  ghc-options: "-with-rtsopts=-N -K16k -kc2k -kb256"
   -- cabal-gild: discover test --exclude=test/Main.hs
   other-modules:
     Both.Protocol.Codegen
