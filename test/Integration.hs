@@ -73,6 +73,10 @@ tests =
     , testCase "a fifo barrier holds the updates that wait for it until the compositor clears it" fifoBarrierHolds
     , testCase "a synchronized subsurface ignores wait_barrier" syncedSubsurfaceIgnoresFifo
     , testCase "the compositor rejects a second fifo object for a surface" rejectsSecondFifo
+    , testCase "a layer surface's state changes with the next commit of its surface" layerStateAppliesOnCommit
+    , testCase "a layer surface keeps the configure events it gets until they are acked" layerConfigureAck
+    , testCase "a closed layer surface has to answer that it is closed" layerClosed
+    , testCase "the compositor rejects a layer surface for a surface that already has a role" rejectsSecondLayerSurface
     , testCase "withEventLoop returns what the client returns" eventLoopReturns
     , testCase "withEventLoop throws the event loop's error to the client" eventLoopThrows
     , testCase "untilDisconnected returns when the compositor hangs up" untilDisconnectedReturns
@@ -808,6 +812,92 @@ scales s surface = do
       Nothing -> assertFailure "the compositor has no wl_surface"
       Just compositorSurface -> (.sBufferScale) <$> readTVarIO compositorSurface.state
   pure (client, compositor)
+
+-- | Layer surface requests are double-buffered: they apply to both sides with the next commit of the surface.
+layerStateAppliesOnCommit :: Assertion
+layerStateAppliesOnCommit = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
+  surface <- newObject compositor #create_surface
+  layerSurface <- newObject shell $ #get_layer_surface surface.ref Nothing #top [wl|test|]
+  let anchor = Enum_zwlr_layer_surface_v1_anchor{anchor_top = True, anchor_bottom = False, anchor_left = True, anchor_right = False}
+  sendMsg layerSurface $ #set_size 100 50
+  sendMsg layerSurface $ #set_anchor anchor
+  sendMsg layerSurface $ #set_exclusive_zone 10
+  sendMsg layerSurface $ #set_margin 1 2 3 4
+  sendMsg layerSurface $ #set_keyboard_interactivity #exclusive
+  sendMsg layerSurface $ #set_layer #overlay
+  layerStates s layerSurface >>=@?== (initialLayerState #top, initialLayerState #top)
+  sendMsg surface #commit
+  let committed =
+        LayerState
+          { layer = #overlay
+          , requestedSize = (100, 50)
+          , anchor
+          , exclusiveZone = 10
+          , margin = Margin{top = 1, right = 2, bottom = 3, left = 4}
+          , keyboardInteractivity = #exclusive
+          }
+  layerStates s layerSurface >>=@?== (committed, committed)
+
+-- | The state of a layer surface on the client and on the compositor, after a roundtrip.
+layerStates :: Session -> ZwlrLayerSurfaceV1 -> Wayland Client (LayerState, LayerState)
+layerStates s layerSurface = do
+  roundtrip
+  client <- readTVarIO layerSurface.layerState
+  compositor <-
+    liftIO $ compositorObject s layerSurface.ref >>= \case
+      Nothing -> assertFailure "the compositor has no zwlr_layer_surface_v1"
+      Just compositorLayerSurface -> readTVarIO compositorLayerSurface.layerState
+  pure (client, compositor)
+
+-- | An ack drops the configure it names and the ones before it.
+layerConfigureAck :: Assertion
+layerConfigureAck = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
+  surface <- newObject compositor #create_surface
+  layerSurface <- newObject shell $ #get_layer_surface surface.ref Nothing #top [wl|test|]
+  roundtrip
+  compositorLayerSurface <- liftIO $ compositorObject s layerSurface.ref >>= maybe (assertFailure "the compositor has no zwlr_layer_surface_v1") pure
+  liftIO . asCompositor s $ do
+    sendMsg compositorLayerSurface $ Event_zwlr_layer_surface_v1_configure 1 100 50
+    sendMsg compositorLayerSurface $ Event_zwlr_layer_surface_v1_configure 2 200 100
+  roundtrip
+  atomically (tryReadTMVar layerSurface.pending) >>=@?== Just (LayerUnacked $ LayerConfigure 1 100 50 :| [LayerConfigure 2 200 100])
+  refused <- (False <$ sendMsg layerSurface (#ack_configure 3)) `catchW` \(_ :: InvalidMessage) -> pure True
+  liftIO $ assertBool "the ack of a configure the client never got was sent" refused
+  sendMsg layerSurface $ #ack_configure 2
+  roundtrip
+  for_ [layerSurface, compositorLayerSurface] $ \side -> do
+    atomically (tryReadTMVar side.pending) >>=@?== Nothing
+    readTVarIO side.acked >>=@?== Just (LayerConfigure 2 200 100)
+
+-- | LayerClosed replaces the configures not acked yet.
+layerClosed :: Assertion
+layerClosed = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
+  surface <- newObject compositor #create_surface
+  layerSurface <- newObject shell $ #get_layer_surface surface.ref Nothing #top [wl|test|]
+  roundtrip
+  compositorLayerSurface <- liftIO $ compositorObject s layerSurface.ref >>= maybe (assertFailure "the compositor has no zwlr_layer_surface_v1") pure
+  liftIO . asCompositor s $ do
+    sendMsg compositorLayerSurface $ Event_zwlr_layer_surface_v1_configure 1 100 50
+    sendMsg compositorLayerSurface Event_zwlr_layer_surface_v1_closed
+  roundtrip
+  atomically (tryReadTMVar layerSurface.pending) >>=@?== Just LayerClosed
+
+-- | A second layer surface for a surface is a role error.
+rejectsSecondLayerSurface :: Assertion
+rejectsSecondLayerSurface = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
+  surface <- newObject compositor #create_surface
+  void . newObject shell $ #get_layer_surface surface.ref Nothing #top [wl|first|]
+  withNewObjectID $ \i ->
+    sendMessage (Request_zwlr_layer_shell_v1_get_layer_surface (TObjectID $ toAnyObjectID i) surface.ref Nothing #top [wl|second|]) shell.ref
+  liftIO $ expectErrorOn s (toObjectID shell.ref) Enum_zwlr_layer_shell_v1_error_role
 
 -- | The client's result comes back, after the event loop delivered the replies the client waited for.
 eventLoopReturns :: Assertion

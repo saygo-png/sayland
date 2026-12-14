@@ -5,7 +5,6 @@
 -- | Description : A client that draws a rainbow wallpaper with wlr-layer-shell.
 module Main (main) where
 
-import Control.Concurrent.STM (writeTMVar)
 import Control.Exception
 import Data.ByteString (hPut)
 import DemoUtils
@@ -34,8 +33,7 @@ main = withWaylandClient table program
 
 program :: Wayland Client ()
 program = do
-  waylandEnv@(ClientEnv env) <- ask
-  serial :: TMVar Word32 <- newEmptyTMVarIO
+  waylandEnv <- ask
 
   display <- getWlDisplay
   registry <- newObject display #get_registry
@@ -48,11 +46,6 @@ program = do
   wl_compositor <- bindToInterface Wl_compositor registry
   zwlr_layer_shell_v1 <- bindToInterface Zwlr_layer_shell_v1 registry
 
-  modifyIORef env.eventHandlers $ (:) $ HandleAfter $ \_oid -> \case
-    (Event_zwlr_layer_surface_v1_configure receivedSerial _ _) -> do
-      atomically $ writeTMVar serial receivedSerial
-    _ -> pass
-
   surface <- newObject wl_compositor #create_surface
   layer_surface <- newObject zwlr_layer_shell_v1 $ #get_layer_surface surface.ref Nothing #background [wl|wallpaper|]
 
@@ -60,7 +53,9 @@ program = do
   sendMsg layer_surface $ #set_exclusive_zone $ -1
 
   sendMsg surface #commit
-  atomically (takeTMVar serial) >>= sendMsg layer_surface . #ack_configure
+  atomically (readTMVar layer_surface.pending) >>= \case
+    LayerUnacked configures -> sendMsg layer_surface $ #ack_configure (last configures).serial
+    LayerClosed -> die "The compositor closed the wallpaper."
 
   let makeSharedMemoryObject = shmOpen poolName (ShmOpenFlags True True False True) (foldl' unionFileModes ownerWriteMode [ownerReadMode])
       useSharedMemoryObject fileDescriptor =

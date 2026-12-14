@@ -183,7 +183,6 @@ executable demo-wallpaper-daemon
     bytestring,
     relude,
     sayland,
-    stm,
     unix,
 
 test-suite sayland-tests
