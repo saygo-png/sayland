@@ -221,7 +221,7 @@ waylandListen protocolTable socketPath = do
   listenSocket <- bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \sock -> do
     bind sock $ SockAddrUnix socketPath
     -- The file is the server's once bound, so it goes too if listening fails.
-    listen sock 5 `onException` removeLink socketPath
+    listen sock 128 `onException` removeLink socketPath
     pure sock
   clients <- newTVarIO mempty
   clientSerial <- newTVarIO 0
