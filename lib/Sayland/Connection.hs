@@ -11,10 +11,11 @@ import Control.Monad.Reader
 import Data.Binary (Word16)
 import Data.ByteString qualified as BS
 import Data.Coerce
-import Data.Data (cast)
+import Data.Data (Proxy, cast)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
+import Data.Traversable (for)
 import Network.Socket
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
@@ -90,35 +91,52 @@ clientLoop sock = do
 handleMessage :: (KnownPerspective p) => WlObjectID -> Word16 -> BS.ByteString -> Wayland p ()
 handleMessage oid' opcode msg = do
   env <- getConnectionEnv
-  objects <- readTVarIO env.objects
-  case oid' >>= \oid -> (oid,) <$> Map.lookup oid objects of
-    Just (oid, SomeObject o) -> withIncoming o $ dispatchWith (applyIncoming o) oid opcode msg
-    Nothing -> logWarn $ "ignored a message to unknown object " <> show oid'
+  found <- atomically . for oid' $ \oid -> do
+    live <- Map.lookup oid <$> readTVar env.objects
+    dead <- Map.lookup oid <$> readTVar env.zombies
+    pure (oid, live, dead)
+  case found of
+    Just (oid, Just (SomeObject o), _) -> withIncoming o $ dispatchWith (applyIncoming o) oid opcode msg
+    Just (oid, Nothing, Just (Zombie (_ :: Proxy i))) -> do
+      -- An object the client destroyed, decoded only to close the fds it carries.
+      (_ :: Event i, taken) <- takeMessage oid opcode msg
+      liftIO $ mapM_ closeFd taken
+      logDebug $ "ignored a message to destroyed object " <> show oid
+    _ -> logWarn $ "ignored a message to unknown object " <> show oid'
 
--- | Parse a message for an object and run the given handler on it, send what the handler gives to send, then run any
--- registered t'EventHandler's.
-dispatchWith :: (Message m) => (m -> Wayland p Outbox) -> AnyObjectID -> Word16 -> BS.ByteString -> Wayland p ()
-dispatchWith handle oid opcode msg = do
+-- | Decode a message, taking the fds it carries off `fds`. Gives the message and the fds it took.
+takeMessage :: (Message m) => AnyObjectID -> Word16 -> BS.ByteString -> Wayland p (m, [Fd])
+takeMessage oid opcode msg = do
   env <- getConnectionEnv
   -- Decoding is pure, so the message takes its fds in one transaction.
   decoded <- atomically $ do
     fds <- readTVar env.fds
     case runGetMessage opcode fds msg of
       Left err -> pure $ Left err
-      Right (message, leftover) -> Right message <$ (writeTVar env.fds $! leftover)
+      Right (message, leftover) -> do
+        writeTVar env.fds $! leftover
+        let taken = take (length fds - length leftover) fds
+        pure $ Right (message, taken)
   case decoded of
     -- Malformed for the protocol: reported like a violation the handler found, which a server sends to the client.
-    Left err -> throwIO . ProtocolError (Just oid) (errorCode Err_invalid_method) . Just . wlTextLossy . T.pack $ "malformed message with opcode " <> show opcode <> ": " <> show err
-    Right message -> do
-      logMessage Received oid message
-      handlers <- readIORef env.eventHandlers
-      forM_ handlers $ \case
-        (HandleBefore f) -> forM_ (cast message) $ f oid
-        _ -> pass
-      handle message >>= sendOutbox
-      forM_ handlers $ \case
-        (HandleAfter f) -> forM_ (cast message) $ f oid
-        _ -> pass
+    Left err -> protocolError oid Err_invalid_method . wlTextLossy $ "malformed message with opcode " <> T.show opcode <> ": " <> T.show err
+    Right taken -> pure taken
+
+-- | Parse a message for an object and run the given handler on it, send what the handler gives to send, then run any
+-- registered t'EventHandler's.
+dispatchWith :: (Message m) => (m -> Wayland p Outbox) -> AnyObjectID -> Word16 -> BS.ByteString -> Wayland p ()
+dispatchWith handle oid opcode msg = do
+  env <- getConnectionEnv
+  (message, _) <- takeMessage oid opcode msg
+  logMessage Received oid message
+  handlers <- readIORef env.eventHandlers
+  forM_ handlers $ \case
+    (HandleBefore f) -> forM_ (cast message) $ f oid
+    _ -> pass
+  handle message >>= sendOutbox
+  forM_ handlers $ \case
+    (HandleAfter f) -> forM_ (cast message) $ f oid
+    _ -> pass
 
 -- }}}
 
@@ -238,6 +256,7 @@ newConnectionEnv connectionSocket interfaceTable eventHandlers onRecoverable log
   objects <- newTVarIO $ Map.singleton (toObjectID wlDisplayId) (SomeObject $ WlDisplay wlDisplayId)
   globals <- newIORef mempty
   fds <- newTVarIO []
+  zombies <- newTVarIO mempty
   pure ConnectionEnv{..}
 
 -- vim: foldmethod=marker

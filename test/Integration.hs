@@ -44,6 +44,8 @@ tests =
     , testCase "threads setting the selection at once don't deadlock" concurrentSelections
     , testCase "fds sent ahead of their messages go to those messages in order" fdsAheadOfMessages
     , testCase "the client reads the dmabuf format table the compositor sends" readsFormatTable
+    , testCase "the fds of an event for a destroyed object don't go to the next event" zombieEventFds
+    , testCase "the client keeps no zombie of an object the compositor created" noZombieOfServerObject
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
     , testCase "the compositor reports a protocol violation to the client" reportsViolation
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
@@ -184,9 +186,9 @@ fdsAheadOfMessages = withSession $ \s -> do
       setFdSize fd 64
       pure fd
 
--- | Each entry of the table is a u32 format, 4 bytes of padding and a u64 modifier, little endian on this machine.
+-- | The client reads the table it is sent into its feedback state.
 readsFormatTable :: Assertion
-readsFormatTable = withSession $ \s -> withSharedMemory (concatMap entry formats) $ \fd -> do
+readsFormatTable = withSession $ \s -> withSharedMemory (formatTable formats) $ \fd -> do
   dmabuf <- bindToInterface Zwp_linux_dmabuf_v1 s.registry
   feedback <- newObject dmabuf #get_default_feedback
   roundtrip
@@ -202,8 +204,63 @@ readsFormatTable = withSession $ \s -> withSharedMemory (concatMap entry formats
   received <- readIORef feedback.feedbackState
   liftIO $ received.formatTable @?= formats
   where
-    formats = [(0x34325241, 0), (0x34325258, 0x00ff_ffff_ffff_ffff)] :: [(Word32, Word64)]
-    entry (format, modifier) = bytes 4 (toInteger format) <> replicate 4 0 <> bytes 8 (toInteger modifier)
+    formats = [(0x34325241, 0), (0x34325258, 0x00ff_ffff_ffff_ffff)]
+
+-- | The compositor sends a format table to a feedback object the client has destroyed, then one to a live one, as it
+-- would if it had not read the destroy yet. The live one must get its own table, not the destroyed one's.
+zombieEventFds :: Assertion
+zombieEventFds = withSession $ \s -> withSharedMemory (formatTable stale) $ \staleFd -> withSharedMemory (formatTable fresh) $ \freshFd -> do
+  dmabuf <- bindToInterface Zwp_linux_dmabuf_v1 s.registry
+  destroyed <- newObject dmabuf #get_default_feedback
+  live <- newObject dmabuf #get_default_feedback
+  roundtrip
+  let compositorFeedback feedback =
+        liftIO . asCompositor s $ getInterface feedback.wlid >>= maybe (liftIO $ assertFailure "the compositor has no feedback") pure
+  compositorDestroyed <- compositorFeedback destroyed
+  compositorLive <- compositorFeedback live
+  sendMsg destroyed #destroy
+  liftIO . asCompositor s $ do
+    sendMsg compositorDestroyed $ Event_zwp_linux_dmabuf_feedback_v1_format_table staleFd (tableSize stale)
+    sendMsg compositorLive $ Event_zwp_linux_dmabuf_feedback_v1_format_table freshFd (tableSize fresh)
+    sendMsg compositorLive Event_zwp_linux_dmabuf_feedback_v1_done
+  roundtrip
+  received <- readIORef live.feedbackState
+  liftIO $ received.formatTable @?= fresh
+  where
+    stale, fresh :: [(Word32, Word64)]
+    stale = [(0x34325241, 0)]
+    fresh = [(0x34325258, 1), (0x34325241, 2)]
+    tableSize :: [(Word32, Word64)] -> Word32
+    tableSize = fromIntegral . (16 *) . length
+
+-- | The server sends @delete_id@ only for objects the client created, so a zombie of one the server created would never
+-- be removed.
+noZombieOfServerObject :: Assertion
+noZombieOfServerObject = withSession $ \s -> do
+  offer <- compositorCreatedOffer s
+  sendMsg offer #destroy
+  env <- getConnectionEnv
+  zombies <- readTVarIO env.zombies
+  liftIO $ Map.keys zombies @?= []
+
+-- | Have the compositor create a @wl_data_offer@ for the client, and give the client's.
+compositorCreatedOffer :: Session -> Wayland Client WlDataOffer
+compositorCreatedOffer s = do
+  seat <- bindToInterface Wl_seat s.registry
+  manager <- bindToInterface Wl_data_device_manager s.registry
+  device <- newObject manager $ #get_data_device seat.wlid
+  roundtrip
+  offer :: WlDataOffer <- liftIO . asCompositor s $ do
+    compositorDevice <- getInterface device.wlid >>= maybe (liftIO $ assertFailure "the compositor has no wl_data_device") pure
+    newObject compositorDevice Event_wl_data_device_data_offer
+  roundtrip
+  getInterface offer.wlid >>= maybe (liftIO $ assertFailure "the client has no wl_data_offer") pure
+
+-- | The bytes of a dmabuf format table: each entry is a u32 format, 4 bytes of padding and a u64 modifier, little endian
+-- on this machine.
+formatTable :: [(Word32, Word64)] -> [Word8]
+formatTable = concatMap $ \(format, modifier) -> bytes 4 (toInteger format) <> replicate 4 0 <> bytes 8 (toInteger modifier)
+  where
     bytes n x = [fromInteger $ (x `div` (256 ^ i)) `mod` 256 | i <- [0 .. n - 1 :: Int]]
 
 -- | Sent raw from here on, as this side's own checks refuse them before they are sent.

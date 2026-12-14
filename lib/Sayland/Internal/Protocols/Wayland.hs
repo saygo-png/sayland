@@ -446,10 +446,17 @@ checkPeerIDOrder msg oid = do
 
 -- | Remove an object from the objects map, for the message that destroys it.
 -- On a server this also runs @delete_id@ and puts resulting message in an t`Outbox`.
+-- A client keeps a t'Zombie' of an object it created, until the server's @delete_id@ for it.
 dropObject :: (Message m) => m -> TObjectID a -> Wayland p Outbox
 dropObject msg oid@(TObjectID i) = do
   env <- getConnectionEnv
-  removed <- atomically . stateTVar env.objects $ \objects -> (Map.member i objects, Map.delete i objects)
+  me <- getPerspective
+  removed <- atomically $ do
+    dropped <- stateTVar env.objects $ \objects -> (Map.lookup i objects, Map.delete i objects)
+    for_ dropped $ \(SomeObject (_ :: o)) ->
+      -- The server sends @delete_id@ only for the objects the client created, so only those get a zombie, as in libwayland.
+      when (me == Client && allocatedBy i == Client) . modifyTVar' env.zombies . Map.insert i $ Zombie (Proxy @(IfaceOf o))
+    pure $ isJust dropped
   unless removed $ protocolViolation Unrecoverable msg oid Err_invalid_object [wl|object already destroyed|]
   onServer . pure $ outgoingMessage (Event_wl_display_delete_id $ fromAnyObjectID i) wlDisplayId
 
@@ -573,7 +580,7 @@ instance Object WlDisplay where
   onEvent obj msg@(Event_wl_display_delete_id dId) = do
     env <- getConnectionEnv
     case mkWlObjectID dId of
-      Just oid -> atomically . modifyTVar' env.objects $ Map.delete oid
+      Just oid -> atomically $ modifyTVar' env.objects (Map.delete oid) >> modifyTVar' env.zombies (Map.delete oid)
       Nothing -> protocolViolation Recoverable msg obj Err_invalid_object [wl|delete_id for the null object|]
     forwardMessage obj msg
   onEvent obj msg@(Event_wl_display_error objectId code message) = do

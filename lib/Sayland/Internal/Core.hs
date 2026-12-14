@@ -43,6 +43,9 @@ class ToObjectID o where
 instance ToObjectID (TObjectID a) where
   toObjectID = coerce
 
+instance ToObjectID AnyObjectID where
+  toObjectID = id
+
 -- forces UndecidableInstances and OVERLAPPABLE x_x
 instance {-# OVERLAPPABLE #-} (Object o) => ToObjectID o where
   toObjectID o = toObjectID o.wlid
@@ -329,11 +332,18 @@ data ConnectionEnv (p :: Perspective) = ConnectionEnv
   -- ^ Custom event handlers that run on received events.
   , fds :: TVar [Fd]
   -- ^ File descriptors received but not yet taken by a message, oldest first.
+  , zombies :: TVar (Map AnyObjectID Zombie)
+  -- ^ On a client, the objects it created and destroyed, which the server may still send events to until its @delete_id@.
   , onRecoverable :: OnRecoverable
   -- ^ What to do with this connection's `Recoverable` protocol violations.
   , logger :: Logger
   -- ^ Where this connection logs to.
   }
+
+-- | The interface of an object a client destroyed. The events the server sent it before it learned of that are decoded
+-- as this interface's, so the fds they carry are taken and closed, not left for the next event.
+data Zombie where
+  Zombie :: (Interface i) => Proxy i -> Zombie
 
 -- | Error saying: The connection is over. The peer reported a violation with @wl_display.error@,
 -- or sent something invalid. This represents a wire value so it carries no t'TObjectID' or `ErrorCode`.
@@ -444,14 +454,18 @@ protocolViolation severity msg o code text = case severity of
   Recoverable -> do
     policy <- getConnectionEnv <&> (.onRecoverable)
     case policy of
-      Reject -> reject
+      Reject -> protocolError o code text
       Warn -> do
         me <- getPerspective
         logWarn $ "ignored protocol violation in " <> whose (sender msg == me) <> " on object " <> show (toObjectID o) <> ": " <> show text
   where
-    reject :: Wayland p a
-    reject = throwIO $ ProtocolError (Just $ toObjectID o) (errorCode code) (Just text)
+    reject = protocolError o code text -- in protocolViolation
     whose own = if own then "this side's own message, which is sent anyway," else "a message from the peer"
+
+-- | End the connection with a protocol error on an object.
+-- This is used when the error is known before even decoding the message, otherwise use `protocolViolation`
+protocolError :: (ToObjectID o, ErrorCode e) => o -> e -> WlText -> Wayland p a
+protocolError o code text = throwIO $ ProtocolError (Just $ toObjectID o) (errorCode code) (Just text)
 
 -- | Helper. The value in a 'Maybe', or the fallback action if there's none.
 whenNothing :: (Applicative f) => Maybe a -> f a -> f a
