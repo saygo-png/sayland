@@ -17,7 +17,7 @@ import Sayland
 import Sayland.Internal.Core (TObjectID (..), closeConnection, getConnectionEnv, queueRawMessage, sendMessage)
 import System.Directory (createDirectory, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Mem (performMajorGC)
-import System.Posix (FileID, ShmOpenFlags (..), closeFd, createPipe, dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, setFdSize, shmOpen, shmUnlink, unionFileModes)
+import System.Posix (FdOption (CloseOnExec), FileID, ShmOpenFlags (..), closeFd, createPipe, dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, queryFdOption, setFdSize, shmOpen, shmUnlink, unionFileModes)
 import System.Random (randomIO)
 import System.Timeout (timeout)
 import Test.Tasty
@@ -30,6 +30,7 @@ tests =
     "Integration"
     [ testCase "the client binds globals the compositor advertises" bindsGlobals
     , testCase "a file descriptor reaches the compositor with its request" passesFd
+    , testCase "the compositor's copy of a received fd is close-on-exec" receivedFdCloexec
     , testCase "the compositor closes a pool's fd once the pool is destroyed, while its buffers live on" closesPoolFd
     , testCase "the compositor closes a pool's fd once its client disconnects" closesPoolFdOnDisconnect
     , testCase "a buffer keeps its pixels after its pool is destroyed" bufferOutlivesPool
@@ -146,6 +147,15 @@ compositorPoolFd s pool =
 -- | Whether the fd is closed, or closed and its number reused for another file.
 fdClosed :: Fd -> FileID -> IO Bool
 fdClosed fd file = either (\(_ :: IOException) -> True) ((/= file) . fileID) <$> try (getFdStatus fd)
+
+-- | Received fds don't leak into programs the compositor starts.
+receivedFdCloexec :: Assertion
+receivedFdCloexec = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
+  shm <- bindToInterface Wl_shm s.registry
+  pool <- newObject shm $ #create_pool fd 64
+  roundtrip
+  (compositorFd, _) <- compositorPoolFd s pool
+  liftIO $ queryFdOption compositorFd CloseOnExec >>= assertBool "the compositor's fd is not close-on-exec"
 
 -- | Destroying a pool does not unmap the memory of its buffers.
 bufferOutlivesPool :: Assertion

@@ -24,11 +24,12 @@ import Data.Typeable
 import GHC.Records (HasField)
 import GHC.TypeError (ErrorMessage (..), TypeError)
 import Network.Socket (Socket, close)
+import Sayland.Internal.Cloexec (dupCloexec)
 import Sayland.Internal.Log
 import Sayland.Internal.Prelude
 import Sayland.Wire
 import System.IO.Error (isResourceVanishedError)
-import System.Posix.IO (closeFd, dup)
+import System.Posix.IO (closeFd)
 
 -- | Type representing an `objectID` of a certain object.
 newtype TObjectID (a :: Type) = TObjectID AnyObjectID deriving newtype (Show, Eq, Ord)
@@ -546,7 +547,7 @@ queueRawMessage o opcode putArgs =
 queueable :: AnyObjectID -> Word16 -> WirePut () -> String -> IO Encoded
 queueable target opcode putArgs shown = do
   let (body, sent) = runWirePut putArgs
-  fds <- traverse dup sent
+  fds <- traverse dupCloexec sent
   pure Encoded{target, opcode, body, fds, shown}
 
 -- | Queue encoded messages, unless the writer thread no longer takes them. The first messages start it.

@@ -8,6 +8,7 @@ import Foreign (Storable (peek, sizeOf), castPtr)
 import Foreign.C
 import Network.Socket
 import Network.Socket.ByteString (recvMsg, sendAll, sendManyWithFds)
+import Sayland.Internal.Cloexec (recvCloexec)
 import Sayland.Internal.Wire
 import System.Directory (doesFileExist)
 import System.Environment.Blank (getEnv)
@@ -27,10 +28,10 @@ sendEncoded sock oid opcode body fds = case fds of
   where
     msg = encodeMessage oid opcode body
 
--- | Receive some bytes, and any file descriptors sent along with them.
+-- | Receive some bytes, and any file descriptors sent along with them, close-on-exec.
 recvChunk :: Socket -> IO (BS.ByteString, [Fd])
 recvChunk sock = do
-  (_, bytes, cmsgs, _flags) <- recvMsg sock 4096 4096 mempty
+  (_, bytes, cmsgs, _flags) <- recvMsg sock 4096 4096 recvCloexec
   fds <- concat <$> traverse (decodeFds . cmsgData) (filter (\x -> cmsgId x == CmsgIdFds) cmsgs)
   pure (bytes, fds)
 
