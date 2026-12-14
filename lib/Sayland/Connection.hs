@@ -102,7 +102,12 @@ handleMessage oid' opcode msg = do
       (_ :: Event i, taken) <- takeMessage oid opcode msg
       liftIO $ mapM_ closeFd taken
       logDebug $ "ignored a message to destroyed object " <> show oid
-    _ -> logWarn $ "ignored a message to unknown object " <> show oid'
+    _ ->
+      getPerspective >>= \case
+        -- As libwayland does. A client sends nothing to an object once it has destroyed it.
+        Server -> protocolError wlDisplayId Err_invalid_object . wlTextLossy $ "invalid object " <> T.show oid'
+        -- Its fds can't be told apart from the next message's, as its interface is unknown.
+        Client -> logWarn $ "ignored a message to unknown object " <> show oid'
 
 -- | Decode a message, taking the fds it carries off `fds`. Gives the message and the fds it took.
 takeMessage :: (Message m) => AnyObjectID -> Word16 -> BS.ByteString -> Wayland p (m, [Fd])

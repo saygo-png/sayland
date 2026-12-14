@@ -51,6 +51,7 @@ tests =
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
     , testCase "Client and Server IDs don't collide" serverIDsDoNotCollide
     , testCase "the compositor rejects an ID that is still in use" rejectsReusedID
+    , testCase "the compositor rejects a message to an object that does not exist" rejectsUnknownObject
     , testCase "the compositor rejects a new ID that skips ahead" rejectsSkippedID
     , testCase "new IDs reach the compositor in order when threads create objects at once" concurrentNewIDs
     , testCase "a commit applies the pending state" commitAppliesState
@@ -739,6 +740,16 @@ serverIDsDoNotCollide = withSession $ \s -> do
   getInterface s.registry.wlid >>= liftIO . assertBool "the client's registry was replaced" . isJust
   void $ bindToInterface Wl_compositor s.registry -- the registry still works
   roundtrip
+
+-- | Like libwayland, the compositor ends the connection when a request is sent to an object it doesn't have.
+rejectsUnknownObject :: Assertion
+rejectsUnknownObject = withSession $ \s -> do
+  shm <- bindToInterface Wl_shm s.registry
+  sendMsg shm #release
+  roundtrip
+  -- wl_shm.create_pool on the released wl_shm.
+  queueRawMessage (toObjectID shm.wlid) 0 (putWlUInt 0 >> putWlInt 0)
+  liftIO $ expectProtocolError s Err_invalid_object
 
 -- | A new object with the ID of an object that still exists ends the connection, instead of replacing that object.
 rejectsReusedID :: Assertion
