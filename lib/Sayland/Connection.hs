@@ -40,16 +40,16 @@ handleIncomingClient :: (MonadIO m) => ServerEnv -> Socket -> m ()
 handleIncomingClient env socket' = do
   clientenv <- liftIO $ newConnectionEnv socket' env.interfaceTable env.eventHandlers env.onRecoverable env.serverLogger
   serial' <- atomically $ do
-    modifyTVar env.clientSerial (+ 1)
+    modifyTVar' env.clientSerial (+ 1)
     readTVar env.clientSerial
-  atomically . modifyTVar env.clients $ Map.insert serial' clientenv
+  atomically . modifyTVar' env.clients $ Map.insert serial' clientenv
   let logClient level = logWith env.serverLogger level (Just serial')
   liftIO $ logClient LogDebug "connected"
   void
     . liftIO
     . forkFinally (runReaderT (serveClient $ clientLoop socket') (ClientServerEnv env clientenv serial'))
     $ \ended -> do
-      atomically . modifyTVar env.clients $ Map.delete serial'
+      atomically . modifyTVar' env.clients $ Map.delete serial'
       closeConnection clientenv
       case ended of
         Left e | Just Disconnected <- fromException e -> logClient LogDebug "disconnected"
