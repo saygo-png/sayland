@@ -15,8 +15,8 @@ import Control.Monad.State.Strict (MonadTrans (lift), State, StateT)
 import Control.Monad.State.Strict qualified as State
 import Data.Bifunctor
 import Data.Binary
-import Data.Binary.Get (getInt32host, getWord16host, getWord32host, runGet)
 import Data.Binary.Put
+import Data.Bits (Bits, FiniteBits (finiteBitSize), shiftL, (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
 import Data.Functor
@@ -25,6 +25,8 @@ import Data.Proxy
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
+import Foreign.Storable (Storable (sizeOf))
+import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.Exts (IsString (fromString))
 import GHC.TypeLits
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
@@ -63,10 +65,17 @@ getBytes n = State.state $ \(bytes, fds) ->
     then (Left NotEnoughBytes, (bytes, fds))
     else let (taken, rest) = BS.splitAt n bytes in (Right taken, (rest, fds))
 
--- | Take @n@ bytes and decode them with a `Get` that reads exactly @n@ bytes, like `getWord32host`.
--- `runGet` cannot fail here, as `getBytes` already made sure there are @n@ bytes.
-getHostWord :: Int -> Get a -> WireGet (Either NotEnoughBytes a)
-getHostWord n getter = fmap (runGet getter . BS.fromStrict) <$> getBytes n
+-- | Take a word in host byte order, as many bytes as the word has.
+getHostWord :: forall a -> (Storable a, Bits a, Num a) => WireGet (Either NotEnoughBytes a)
+getHostWord a = fmap combine <$> getBytes wordSize
+  where
+    wordSize = sizeOf (0 :: a)
+    -- Shift the bytes in from the most significant one: the last in little-endian order, the first in big-endian.
+    combine :: BS.ByteString -> a
+    combine = case targetByteOrder of
+      LittleEndian -> BS.foldr' (flip shiftIn) 0
+      BigEndian -> BS.foldl' shiftIn 0
+    shiftIn word byte = word `shiftL` finiteBitSize byte .|. fromIntegral byte
 
 -- | Wayland @int@. 32-bit signed integer, put in host byte order.
 -- Only used for decoding/encoding, messages carry a plain `Int32`.
@@ -183,7 +192,7 @@ putWlUInt (WlUInt w) = lift (putWord32host w)
 
 -- | Get a t'WlUInt'.
 getWlUInt :: WireGet (Either NotEnoughBytes WlUInt)
-getWlUInt = fmap WlUInt <$> getHostWord 4 getWord32host
+getWlUInt = fmap WlUInt <$> getHostWord Word32
 
 -- | Put a t'WlInt'.
 putWlInt :: WlInt -> WirePut ()
@@ -191,7 +200,7 @@ putWlInt (WlInt w) = lift (putInt32host w)
 
 -- | Get a t'WlInt'.
 getWlInt :: WireGet (Either NotEnoughBytes WlInt)
-getWlInt = fmap WlInt <$> getHostWord 4 getInt32host
+getWlInt = fmap WlInt <$> getHostWord Int32
 
 -- | Put a t'WlFixed'.
 putWlFixed :: WlFixed -> WirePut ()
@@ -199,7 +208,7 @@ putWlFixed (WlFixed w) = lift (putInt32host w)
 
 -- | Get a t'WlFixed'.
 getWlFixed :: WireGet (Either NotEnoughBytes WlFixed)
-getWlFixed = fmap WlFixed <$> getHostWord 4 getInt32host
+getWlFixed = fmap WlFixed <$> getHostWord Int32
 
 -- | Put a t'WlArray', padded to 4 bytes.
 putWlArray :: WlArray -> WirePut ()
@@ -298,8 +307,8 @@ headerSize = 8
 getHeader :: WireGet (Either NotEnoughBytes (WlObjectID, Word16, Word16))
 getHeader = do
   oid <- getWlObjectID
-  opcode <- getHostWord 2 getWord16host
-  size <- getHostWord 2 getWord16host
+  opcode <- getHostWord Word16
+  size <- getHostWord Word16
   pure ((,,) <$> oid <*> opcode <*> size)
 
 -- | `WirePut` a Wayland header. Reverses `getHeader`.
