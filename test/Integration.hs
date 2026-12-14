@@ -46,6 +46,7 @@ tests =
     , testCase "the client reads the dmabuf format table the compositor sends" readsFormatTable
     , testCase "the fds of an event for a destroyed object don't go to the next event" zombieEventFds
     , testCase "the client keeps no zombie of an object the compositor created" noZombieOfServerObject
+    , testCase "the compositor sends no delete_id for an object it created" noDeleteIdForServerObject
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
     , testCase "the compositor reports a protocol violation to the client" reportsViolation
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
@@ -243,6 +244,19 @@ noZombieOfServerObject = withSession $ \s -> do
   env <- getConnectionEnv
   zombies <- readTVarIO env.zombies
   liftIO $ Map.keys zombies @?= []
+
+-- | @delete_id@ acknowledges that the client deleted an object it created, so it may reuse the ID.
+noDeleteIdForServerObject :: Assertion
+noDeleteIdForServerObject = withSession $ \s -> do
+  offer <- compositorCreatedOffer s
+  deleted <- newIORef []
+  env <- getConnectionEnv
+  modifyIORef env.eventHandlers . (:) . HandleAfter $ \_ -> \case
+    Event_wl_display_delete_id i -> modifyIORef deleted (i :)
+    _ -> pass
+  sendMsg offer #destroy
+  roundtrip
+  readIORef deleted >>= liftIO . (@?= []) . filter (== fromAnyObjectID (toObjectID offer.wlid))
 
 -- | Have the compositor create a @wl_data_offer@ for the client, and give the client's.
 compositorCreatedOffer :: Session -> Wayland Client WlDataOffer
