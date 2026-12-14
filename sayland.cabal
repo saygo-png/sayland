@@ -74,6 +74,7 @@ library sayland-wire
   hs-source-dirs: lib-wire
   -- cabal-gild: discover lib-wire
   exposed-modules:
+    Sayland.Internal.Cloexec
     Sayland.Internal.Connection
     Sayland.Internal.Wire
     Sayland.Wire
