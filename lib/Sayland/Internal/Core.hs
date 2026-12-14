@@ -533,20 +533,23 @@ sendMessage e o = sendOutbox $ outgoingMessage e o
 -- | Queue the messages of an t'Outbox' for the connection's writer thread, which sends them in order.
 -- They are queued in one transaction, so no other thread's messages go in between them.
 --
+-- Throws t'SizeTooLarge', queuing none of them, if one is larger than `maxMessageSize`, which the peer would reject.
 -- Throws `Disconnected` if the connection is closing, or a send failed because the peer hung up.
 sendOutbox :: Outbox -> Wayland p ()
-sendOutbox (Outbox messages) =
-  queueEncoded =<< liftIO (traverse (\(Queued o m) -> queueable o (getOpcode m) (putMessage m) (showMessage o m)) messages)
+sendOutbox (Outbox messages) = do
+  let encoded = [(o, getOpcode m, runWirePut (putMessage m), showMessage o m) | Queued o m <- messages]
+      sizes = [fromIntegral headerSize + BS.length body | (_, _, (body, _), _) <- encoded]
+  for_ (filter (> maxMessageSize) sizes) $ throwIO . SizeTooLarge
+  queueEncoded =<< liftIO (traverse (\(o, opcode, wire, shown) -> queueable o opcode wire shown) encoded)
 
 -- | Queue bytes for an object without checking they make a message, for tests that send malformed ones.
 queueRawMessage :: AnyObjectID -> Word16 -> WirePut () -> Wayland p ()
 queueRawMessage o opcode putArgs =
-  queueEncoded . pure =<< liftIO (queueable o opcode putArgs ("raw message, opcode " <> show opcode <> " to " <> show o))
+  queueEncoded . pure =<< liftIO (queueable o opcode (runWirePut putArgs) ("raw message, opcode " <> show opcode <> " to " <> show o))
 
 -- | Encode a message for the send queue, duplicating its file descriptors.
-queueable :: AnyObjectID -> Word16 -> WirePut () -> String -> IO Encoded
-queueable target opcode putArgs shown = do
-  let (body, sent) = runWirePut putArgs
+queueable :: AnyObjectID -> Word16 -> (BS.ByteString, [Fd]) -> String -> IO Encoded
+queueable target opcode (body, sent) shown = do
   fds <- traverse dupCloexec sent
   pure Encoded{target, opcode, body, fds, shown}
 

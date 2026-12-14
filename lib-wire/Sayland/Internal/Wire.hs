@@ -310,6 +310,10 @@ padTo4 n = negate n `mod` 4
 headerSize :: Word16
 headerSize = 8
 
+-- | The size of the largest message, header included, as in libwayland (@WL_MAX_MESSAGE_SIZE@).
+maxMessageSize :: Int
+maxMessageSize = 4096
+
 -- | `WireGet` parser for a Wayland header.
 getHeader :: WireGet (Either NotEnoughBytes (WlObjectID, Word16, Word16))
 getHeader = do
@@ -342,8 +346,8 @@ data NotEnoughBytes = NotEnoughBytes deriving stock (Show, Eq)
 
 instance Exception NotEnoughBytes
 
--- | Binary alignment errors.
-data InvalidSize = SizeTooSmall Word16 | SizeUnaligned Word16 -- from parseBodyWords
+-- | A message size no message can have: in a header that was received, or of a message that was not sent.
+data InvalidSize = SizeTooSmall Word16 | SizeUnaligned Word16 | SizeTooLarge Int
   deriving stock (Show, Eq)
 
 instance Exception InvalidSize
@@ -417,6 +421,7 @@ parseBodyWords :: Word16 -> Either InvalidSize BodyWords
 parseBodyWords size
   | size < headerSize = Left (SizeTooSmall size)
   | size `mod` 4 /= 0 = Left (SizeUnaligned size)
+  | fromIntegral size > maxMessageSize = Left (SizeTooLarge (fromIntegral size))
   | otherwise = Right (BodyWords ((size - headerSize) `div` 4))
 
 -- | Size of the body in bytes.

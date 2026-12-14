@@ -35,6 +35,7 @@ tests =
     , testProperty "decodeMessage does not decode a partial header" prop_decodePartialHeader
     , testProperty "decodeMessage rejects sizes smaller than the header" prop_decodeTooSmall
     , testProperty "decodeMessage rejects sizes that are not a multiple of 4" prop_decodeUnaligned
+    , testProperty "decodeMessage rejects a size over the maximum from the header alone" prop_decodeTooLarge
     , testProperty "decodeMessage splits a stream into its messages" prop_decodeStream
     , wlStringTests
     ]
@@ -148,6 +149,13 @@ prop_decodeUnaligned :: AnyObjectID -> Word16 -> Property
 prop_decodeUnaligned objID opcode =
   forAll (chooseEnum (headerSize, 256) `suchThat` \s -> s `mod` 4 /= 0) $ \size ->
     decodeMessage (header objID opcode size <> BS.replicate (fromIntegral size) 0) === Left (InvalidSize $ SizeUnaligned size)
+
+-- | A size over the maximum is rejected once the header is read, so a peer can't hold the connection by never sending
+-- the rest.
+prop_decodeTooLarge :: AnyObjectID -> Word16 -> Property
+prop_decodeTooLarge objID opcode =
+  forAll (chooseEnum (fromIntegral maxMessageSize + 1, maxBound) `suchThat` \s -> s `mod` 4 == 0) $ \size ->
+    decodeMessage (header objID opcode size) === Left (InvalidSize . SizeTooLarge $ fromIntegral size)
 
 -- | Messages arrive back to back in one stream, and come out one at a time, in order.
 prop_decodeStream :: [(AnyObjectID, Word16, Body)] -> Property
