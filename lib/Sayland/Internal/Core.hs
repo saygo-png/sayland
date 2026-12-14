@@ -450,7 +450,7 @@ data Severity r where
 -- > surface <- getInterface surfaceId >>= maybe (protocolViolation Unrecoverable msg obj Err_invalid_object [wl|no such surface|]) pure
 protocolViolation :: (Message m, ToObjectID o, ErrorCode e) => Severity r -> m -> o -> e -> WlText -> Wayland p r
 protocolViolation severity msg o code text = case severity of
-  Unrecoverable -> reject
+  Unrecoverable -> protocolError o code text
   Recoverable -> do
     policy <- getConnectionEnv <&> (.onRecoverable)
     case policy of
@@ -459,7 +459,6 @@ protocolViolation severity msg o code text = case severity of
         me <- getPerspective
         logWarn $ "ignored protocol violation in " <> whose (sender msg == me) <> " on object " <> show (toObjectID o) <> ": " <> show text
   where
-    reject = protocolError o code text -- in protocolViolation
     whose own = if own then "this side's own message, which is sent anyway," else "a message from the peer"
 
 -- | End the connection with a protocol error on an object.
