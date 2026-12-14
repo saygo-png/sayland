@@ -20,6 +20,7 @@ import Data.Function
 import Data.Functor
 import Data.Kind
 import Data.Map (Map)
+import Data.Map qualified as Map
 import Data.Typeable
 import GHC.Records (HasField)
 import GHC.TypeError (ErrorMessage (..), TypeError)
@@ -36,6 +37,25 @@ newtype TObjectID (a :: Type) = TObjectID AnyObjectID deriving newtype (Show, Eq
 
 type role TObjectID phantom
 
+-- | A reference to an object, which, unlike its t'TObjectID', does not find a later object given the same ID.
+-- An object's @ref@ is one, and so are the object arguments of messages. Read it with `Sayland.Object.readObjRef`.
+-- A message to or naming an object that is gone is not sent (see t'DestroyedObject').
+data ObjRef (a :: Type) = ObjRef
+  { refID :: TObjectID a
+  , generation :: Word64
+  -- ^ Which object registered with the ID it refers to.
+  }
+  deriving stock (Eq, Ord)
+
+type role ObjRef phantom
+
+instance Show (ObjRef a) where
+  show ref = show ref.refID
+
+-- | The generation of no object. A received message naming an object that does not exist gives a reference with it.
+deadGeneration :: Word64
+deadGeneration = 0
+
 -- | Internal class for converting shit to a rawObjectID.
 class ToObjectID o where
   -- | The ID of an object, or of a t'TObjectID'.
@@ -44,12 +64,15 @@ class ToObjectID o where
 instance ToObjectID (TObjectID a) where
   toObjectID = coerce
 
+instance ToObjectID (ObjRef a) where
+  toObjectID = toObjectID . (.refID)
+
 instance ToObjectID AnyObjectID where
   toObjectID = id
 
 -- forces UndecidableInstances and OVERLAPPABLE x_x
 instance {-# OVERLAPPABLE #-} (Object o) => ToObjectID o where
-  toObjectID o = toObjectID o.wlid
+  toObjectID o = toObjectID o.ref
 
 -- | The Wayland monad. Allows easy access to the Wayland environment state without threading repetitive arguments.
 type Wayland p = ReaderT (WaylandEnv p) IO
@@ -61,9 +84,9 @@ newtype GlobalName = GlobalName Word32
 
 -- | An object of an interface a compositor advertises as a global, which clients bind with @wl_registry.bind@.
 class (Object o) => Global o where
-  -- | Construct the object bound to this ID. The default suits objects whose only field is @wlid@.
-  global :: TObjectID (IfaceOf o) -> IO o
-  default global :: (Coercible (TObjectID (IfaceOf o)) o) => TObjectID (IfaceOf o) -> IO o
+  -- | Construct the object bound to this ID. The default suits objects whose only field is @ref@.
+  global :: ObjRef (IfaceOf o) -> IO o
+  default global :: (Coercible (ObjRef (IfaceOf o)) o) => ObjRef (IfaceOf o) -> IO o
   global = pure . coerce
 
 -- | Interfaces that all have an object implementing them as a `Global`.
@@ -79,7 +102,7 @@ instance (Global o, IfaceOf o ~ i, Globals is) => Globals (i : is) where
       entry =
         InterfaceEntry
           { version = getInterfaceVersion (Proxy @i)
-          , construct = fmap SomeObject . global @o . TObjectID
+          , construct = fmap SomeObject . global @o . coerce
           }
 
 -- | The t'ProtocolTable' of a list of interfaces, like the generated @Globals_wayland@.
@@ -114,7 +137,7 @@ type family Outgoing p i where
 
 -- | An object of an interface, i.e. the implementation of an interface and the state it keeps.
 -- The interface is generated from the protocol, the object is written by hand.
-class (Interface (IfaceOf o), Typeable o, HasField "wlid" o (TObjectID (IfaceOf o))) => Object o where
+class (Interface (IfaceOf o), Typeable o, HasField "ref" o (ObjRef (IfaceOf o))) => Object o where
   -- | The interface this object implements. Every interface has at most one object type.
   type IfaceOf o = (r :: Type) | r -> o
 
@@ -193,7 +216,9 @@ newtype Outbox = Outbox [Queued]
 
 -- | Some message to be sent to an object.
 data Queued where
-  Queued :: (Message m) => AnyObjectID -> m -> Queued
+  Queued :: (Message m) => ObjRef () -> m -> Queued
+  -- | An object a message destroys, removed once the messages are queued. See `Sayland.Object.dropObject`.
+  Dropped :: ObjRef () -> Queued
 
 -- | A message encoded for the wire, waiting in the send queue for the writer thread.
 data Encoded = Encoded
@@ -228,7 +253,10 @@ class (Typeable m) => Message m where
   sender :: m -> Perspective
 
   -- | Get the message with this opcode.
-  getMessage :: Word16 -> WireGet (Either MessageError m)
+  getMessage :: Resolver -> Word16 -> WireGet (Either MessageError m)
+
+  -- | The references of the message's object arguments.
+  messageRefs :: m -> [ObjRef ()]
 
   -- | Put the message's arguments.
   putMessage :: m -> WirePut ()
@@ -260,22 +288,47 @@ data MessageError
     NullString
   | -- | Not a value of the enum that the protocol declares for the argument.
     UnknownEnumValue Word32
+  | -- | An object argument names no object of the interface the protocol declares.
+    UnknownObject AnyObjectID
   deriving stock (Show, Eq)
 
 instance Exception MessageError
 
 -- | Decode a message body, which must end after the message's args. Returns the file descriptors it did not take.
-runGetMessage :: (Message m) => Word16 -> [Fd] -> BS.ByteString -> Either MessageError (m, [Fd])
-runGetMessage opcode fds body = case runWireGet (getMessage opcode) fds body of
+runGetMessage :: (Message m) => Resolver -> Word16 -> [Fd] -> BS.ByteString -> Either MessageError (m, [Fd])
+runGetMessage resolver opcode fds body = case runWireGet (getMessage resolver opcode) fds body of
   (Left err, _, _) -> Left err
   (Right message, rest, leftover)
     | BS.null rest -> Right (message, leftover)
     | otherwise -> Left TrailingBytes
 
+-- | Function type for turning the bare object IDs in a received message into `ObjRef`s.
+newtype Resolver = Resolver (forall i. (Typeable i) => TObjectID i -> Either MessageError (ObjRef i))
+
+-- | Turn the object IDs of a received message into references.
+-- An ID naming no object of the expected interface is an error on a server.
+-- On the client, the client gets a reference to nothing, as it can get events that include objects it destroyed.
+resolverOf :: Perspective -> Map AnyObjectID (Word64, SomeObject) -> Resolver
+resolverOf me objects = Resolver resolve
+  where
+    resolve :: forall i. (Typeable i) => TObjectID i -> Either MessageError (ObjRef i)
+    resolve oid = case generationOf oid of
+      Just generation -> Right $ ObjRef oid generation
+      Nothing
+        | me == Server -> Left . UnknownObject $ toObjectID oid
+        | otherwise -> Right $ ObjRef oid deadGeneration
+
+    -- The generation of the object with the ID, if it has the interface the ID names.
+    generationOf :: forall i. (Typeable i) => TObjectID i -> Maybe Word64
+    generationOf oid = do
+      (generation, SomeObject (_ :: o)) <- Map.lookup (toObjectID oid) objects
+      Refl <- eqT @(IfaceOf o) @i
+      pure generation
+
 -- | Everything needed to advertise and construct one interface.
 data InterfaceEntry = InterfaceEntry
   { version :: Word32
-  , construct :: AnyObjectID -> IO SomeObject
+  , construct :: ObjRef () -> IO SomeObject
   }
 
 -- | The interfaces of a protocol by name. Each protocol module has one, like @waylandTable@.
@@ -320,11 +373,15 @@ data ConnectionEnv (p :: Perspective) = ConnectionEnv
   , sending :: TVar Sending
   -- ^ Whether the writer thread takes messages.
   , counter :: MVar (Maybe (ObjectID p))
-  -- ^ The next `ObjectID` this side allocates. `Nothing` once its range is used up.
+  -- ^ The next `ObjectID` this side allocates that it never used. `Nothing` once its range is used up.
+  , freeIDs :: TVar [AnyObjectID]
+  -- ^ IDs this side allocated whose objects are gone, reused before new ones, the last freed first, as in libwayland.
   , nextPeerID :: IORef Word32
   -- ^ The highest ID the peer may give a new object: one past the highest it has used.
-  , objects :: TVar (Map AnyObjectID SomeObject)
-  -- ^ Mutable `Map` of `objectID`s to interfaces they represent.
+  , objects :: TVar (Map AnyObjectID (Word64, SomeObject))
+  -- ^ Mutable `Map` of `objectID`s to the objects they represent, with the generation of each (see t'ObjRef').
+  , generations :: TVar Word64
+  -- ^ The generation of the next object registered.
   , globals :: IORef (Map GlobalName (WlText, Word32))
   -- ^ `Map` of global interfaces and their versions advertised by a compositor.
   , interfaceTable :: Map WlText InterfaceEntry
@@ -371,6 +428,12 @@ newtype InvalidMessage = InvalidMessage ProtocolError
 instance Exception InvalidMessage where
   displayException (InvalidMessage e) = "message not sent: " <> displayException e
 
+-- | Error saying: A message was not sent, because it is to or names an object that was destroyed.
+-- Nothing of the t'Outbox' it was in was sent.
+newtype DestroyedObject = DestroyedObject AnyObjectID
+  deriving stock (Show)
+  deriving anyclass (Exception)
+
 -- | Error saying: The compositor does not advertise a global the client requires.
 newtype MissingGlobal = MissingGlobal WlText
   deriving stock (Show)
@@ -392,21 +455,21 @@ data ConnectionError
 -- Partial interfaces are worse than an unimplemented one because they have inconsistent behaviour.
 -- Use this instead of just `pass` or only forwarding as it warns at compile time and logs at runtime.
 stub :: (Message m, Object o) => o -> m -> Wayland p ()
-stub obj msg = logWarn $ "unimplemented " <> showMessage (toObjectID obj.wlid) msg
+stub obj msg = logWarn $ "unimplemented " <> showMessage (toObjectID obj.ref) msg
 
 -- | Placeholder for a message which are not implemented and not planned to be due to being deprecated.
 stubDeprecated :: (Message m, Object o) => o -> m -> Wayland p ()
-stubDeprecated obj msg = logInfo $ "unimplemented (deprecated): " <> showMessage (toObjectID obj.wlid) msg
+stubDeprecated obj msg = logInfo $ "unimplemented (deprecated): " <> showMessage (toObjectID obj.ref) msg
 
 -- | Put a message in the outbox as the sender. Returns an empty t`Outbox` if called from a receiving side.
 forwardMessage :: (Message m, Object o) => o -> m -> Wayland p Outbox
 forwardMessage i m = do
   me <- getPerspective
-  pure $ if sender m == me then outgoingMessage m i.wlid else mempty
+  pure $ if sender m == me then outgoingMessage m i.ref else mempty
 
 -- | Put a message into an t'Outbox' no matter the side. If you want per side behaviour look at `forwardMessage`.
-outgoingMessage :: (Message m) => m -> TObjectID i -> Outbox
-outgoingMessage m (TObjectID o) = Outbox [Queued o m]
+outgoingMessage :: (Message m) => m -> ObjRef i -> Outbox
+outgoingMessage m o = Outbox [Queued (coerce o) m]
 
 -- | Which side this is.
 getPerspective :: Wayland p Perspective
@@ -527,25 +590,55 @@ onClient k =
     ClientEnv{} -> k
 
 -- | Send a raw message over the wire, without running its handler.
-sendMessage :: (Message m) => m -> TObjectID i -> Wayland p ()
+sendMessage :: (Message m) => m -> ObjRef i -> Wayland p ()
 sendMessage e o = sendOutbox $ outgoingMessage e o
 
--- | Queue the messages of an t'Outbox' for the connection's writer thread, which sends them in order.
--- They are queued in one transaction, so no other thread's messages go in between them.
+-- | Queue the messages of an t'Outbox' for the connection's writer thread, which sends them in order, then remove the
+-- objects they destroyed. All in one transaction, so no other thread's messages go in between them, and no other
+-- thread can give a destroyed object's ID to a new one before the message destroying it is queued.
 --
 -- Throws t'SizeTooLarge', queuing none of them, if one is larger than `maxMessageSize`, which the peer would reject.
+-- Throws t'DestroyedObject', queuing none of them, if one is to or names an object that is gone.
 -- Throws `Disconnected` if the connection is closing, or a send failed because the peer hung up.
 sendOutbox :: Outbox -> Wayland p ()
-sendOutbox (Outbox messages) = do
-  let encoded = [(o, getOpcode m, runWirePut (putMessage m), showMessage o m) | Queued o m <- messages]
+sendOutbox = void . sendOutboxIf (pure True)
+
+-- | `sendOutbox`, only if @alive@ holds in the transaction that queues the messages. Gives whether it did.
+sendOutboxIf :: STM Bool -> Outbox -> Wayland p Bool
+sendOutboxIf alive (Outbox queued) = do
+  let encoded = [(toObjectID o, getOpcode m, runWirePut (putMessage m), showMessage (toObjectID o) m) | Queued o m <- queued]
       sizes = [fromIntegral headerSize + BS.length body | (_, _, (body, _), _) <- encoded]
   for_ (filter (> maxMessageSize) sizes) $ throwIO . SizeTooLarge
-  queueEncoded =<< liftIO (traverse (\(o, opcode, wire, shown) -> queueable o opcode wire shown) encoded)
+  env <- getConnectionEnv
+  me <- getPerspective
+  let stale = map toObjectID <$> filterM (fmap not . isCurrent env) [ref | Queued o m <- queued, ref <- o : messageRefs m]
+      removeAll = for_ [o | Dropped o <- queued] $ removeDropped me env
+  queueEncoded alive stale removeAll =<< liftIO (traverse (\(o, opcode, wire, shown) -> queueable o opcode wire shown) encoded)
+
+-- | Whether a reference still refers to the object registered with its ID.
+isCurrent :: ConnectionEnv p -> ObjRef a -> STM Bool
+isCurrent env ref = (== Just ref.generation) . fmap fst . Map.lookup (toObjectID ref) <$> readTVar env.objects
+
+-- | Remove an object a message destroyed, now that the message is queued. A client keeps a t'Zombie' of an object it
+-- created until the server's @delete_id@ for it, and then reuses its ID. A server reuses its own IDs right away.
+removeDropped :: Perspective -> ConnectionEnv p -> ObjRef () -> STM ()
+removeDropped me env ref = do
+  let oid = toObjectID ref
+  objects <- readTVar env.objects
+  case Map.lookup oid objects of
+    Just (generation, SomeObject (_ :: o)) | generation == ref.generation -> do
+      writeTVar env.objects $ Map.delete oid objects
+      case (me, allocatedBy oid) of
+        -- The server sends @delete_id@ only for the objects the client created, so only those get a zombie, as in libwayland.
+        (Client, Client) -> modifyTVar' env.zombies . Map.insert oid $ Zombie (Proxy @(IfaceOf o))
+        (Server, Server) -> modifyTVar' env.freeIDs (oid :)
+        _ -> pass
+    _ -> pass
 
 -- | Queue bytes for an object without checking they make a message, for tests that send malformed ones.
 queueRawMessage :: AnyObjectID -> Word16 -> WirePut () -> Wayland p ()
 queueRawMessage o opcode putArgs =
-  queueEncoded . pure =<< liftIO (queueable o opcode (runWirePut putArgs) ("raw message, opcode " <> show opcode <> " to " <> show o))
+  void . queueEncoded (pure True) (pure []) pass . pure =<< liftIO (queueable o opcode (runWirePut putArgs) ("raw message, opcode " <> show opcode <> " to " <> show o))
 
 -- | Encode a message for the send queue, duplicating its file descriptors.
 queueable :: AnyObjectID -> Word16 -> (BS.ByteString, [Fd]) -> String -> IO Encoded
@@ -553,23 +646,33 @@ queueable target opcode (body, sent) shown = do
   fds <- traverse dupCloexec sent
   pure Encoded{target, opcode, body, fds, shown}
 
--- | Queue encoded messages, unless the writer thread no longer takes them. The first messages start it.
-queueEncoded :: [Encoded] -> Wayland p ()
-queueEncoded [] = pass
-queueEncoded messages = do
+-- | Queue encoded messages and then run @after@, if @alive@ holds, and unless the writer thread no longer takes them or
+-- @stale@ gives the objects they are to or name that are gone. Gives whether it queued them. The first messages start
+-- the writer thread.
+queueEncoded :: STM Bool -> STM [AnyObjectID] -> STM () -> [Encoded] -> Wayland p Bool
+queueEncoded alive stale after messages = do
   env <- getConnectionEnv
   (logger, client) <- getLogger
-  let queue = for_ messages (writeTQueue env.sendQueue)
+  let queue = for_ messages (writeTQueue env.sendQueue) >> after
+      refuse :: (Exception e) => e -> STM (IO Bool)
+      refuse e = pure $ for_ messages discard >> throwIO e
   -- Masked, so the thread that queues the first messages starts the writer thread before anything can kill it.
   liftIO $ mask $ \restore ->
     join . atomically $
-      readTVar env.sending >>= \case
-        Idle -> do
-          writeTVar env.sending Open
-          queue
-          pure . void . forkIO . restore $ writeLoop logger client env
-        Open -> pass <$ queue
-        _ -> pure $ for_ messages discard >> throwIO Disconnected
+      alive >>= \case
+        False -> pure $ False <$ for_ messages discard
+        True ->
+          stale >>= \case
+            oid : _ -> refuse $ DestroyedObject oid
+            [] | null messages -> pure True <$ after
+            [] ->
+              readTVar env.sending >>= \case
+                Idle -> do
+                  writeTVar env.sending Open
+                  queue
+                  pure $ True <$ (forkIO . restore $ writeLoop logger client env)
+                Open -> pure True <$ queue
+                _ -> refuse Disconnected
 
 -- | Close the duplicated file descriptors of a message that was sent, or will not be.
 discard :: Encoded -> IO ()

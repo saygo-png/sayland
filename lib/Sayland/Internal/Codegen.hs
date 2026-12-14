@@ -15,10 +15,11 @@ import Data.Bits
 import Data.Bool
 import Data.ByteString qualified as BS
 import Data.Char (isAlphaNum, isSpace, toUpper)
+import Data.Coerce (coerce)
 import Data.Functor
 import Data.List (intercalate)
 import Data.List qualified as L
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
 import Data.String
 import Data.Traversable (for)
 import GHC.Generics (Generic)
@@ -321,13 +322,26 @@ mkPut formatter interfaceName prefix prefix2 events =
       where
         argNames = (.name) <$> msg.args
 
+-- | Generate the `messageRefs` method of a `Message` instance.
+mkRefs :: String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
+mkRefs interfaceName prefix2 events = do
+  clauses <- traverse (mkClause . snd) events
+  pure [FunD 'messageRefs $ bool clauses [Clause [WildP] (NormalB $ ListE []) []] (null clauses)]
+  where
+    mkClause :: Spec.Message -> Q Clause
+    mkClause msg =
+      clause
+        [conP (mkName $ prefix2 <> interfaceName <> "_" <> msg.name) [maybe wildP (const . varP . mkName $ "arg_" <> a.name) (argRefs a) | a <- msg.args]]
+        (normalB [|concat $(listE $ mapMaybe argRefs msg.args)|])
+        []
+
 -- | Generate the `getMessage` method of a `Message` instance. An opcode the interface does not have is an `UnknownOpcode`.
 mkParser :: (String -> String) -> String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkParser formatter interfaceName prefix prefix2 events = do
   opcode <- newName "opcode"
   sequence
-    [ sigD name [t|Word16 -> WireGet (Either MessageError $(conT $ mkName $ prefix2 <> interfaceName))|]
-    , funD name $ fmap mkClause events <> [clause [varP opcode] (normalB [|pure (Left (UnknownOpcode $(varE opcode)))|]) []]
+    [ sigD name [t|Resolver -> Word16 -> WireGet (Either MessageError $(conT $ mkName $ prefix2 <> interfaceName))|]
+    , funD name $ fmap mkClause events <> [clause [wildP, varP opcode] (normalB [|pure (Left (UnknownOpcode $(varE opcode)))|]) []]
     ]
   where
     name = mkName prefix
@@ -341,7 +355,7 @@ mkParser formatter interfaceName prefix prefix2 events = do
       vars <- traverse (const $ newName "arg") msg.args
       let binds = zipWith (\v a -> bindS (varP v) (argCodec formatter (senderOf prefix2) interfaceName a).getter) vars msg.args
           built = foldl' (\acc v -> [|$acc <*> $(varE v)|]) [|pure $(conE con)|] vars
-      clause [litP . integerL $ fromIntegral opcode] (normalB . doE $ binds <> [noBindS [|pure $built|]]) []
+      clause [conP 'Resolver [varP resolveName], litP . integerL $ fromIntegral opcode] (normalB . doE $ binds <> [noBindS [|pure $built|]]) []
       where
         con = mkName $ prefix2 <> interfaceName <> "_" <> msg.name
 
@@ -353,7 +367,8 @@ mkMessageInstances formatter interfaceName prefix2 events = do
   let sender' = [FunD 'sender [Clause [WildP] (NormalB . ConE $ if prefix2 == "Request_" then 'Client else 'Server) []]]
   opc' <- mkOpcodeGetter interfaceName "getOpcode" prefix2 events
   show' <- mkShow interfaceName "showMessage" prefix2 events
-  pure [InstanceD Nothing [] (AppT (ConT ''Message) $ ConT . mkName $ prefix2 <> interfaceName) $ put' <> get' <> opc' <> show' <> sender']
+  refs' <- mkRefs interfaceName prefix2 events
+  pure [InstanceD Nothing [] (AppT (ConT ''Message) $ ConT . mkName $ prefix2 <> interfaceName) $ put' <> get' <> opc' <> show' <> sender' <> refs']
 
 -- | Create all definitions for a single interface: its enums, its type, its message types, their `Message` instances,
 -- the labels of its requests, and its `Interface` instance.
@@ -392,6 +407,23 @@ loadInterface formatter int = do
 enumTypeName :: String -> Spec.EnumRef -> String
 enumTypeName intName ref = "Enum_" <> fromMaybe intName ref.interface <> "_" <> ref.name
 
+-- | The name `mkParser` binds the t'Resolver' to, for the getters of object args.
+resolveName :: Name
+resolveName = mkName "_resolve"
+
+-- | The resolver of the getters of object args.
+resolve :: Q Exp
+resolve = varE resolveName
+
+-- | The references an @\<arg\>@ with the given name holds, as @[ObjRef ()]@, if it is an object arg.
+argRefs :: Spec.Arg -> Maybe (Q Exp)
+argRefs arg = case arg.argType of
+  Spec.ArgObject True (Just _) -> Just [|coerce (maybeToList $(var))|]
+  Spec.ArgObject False (Just _) -> Just [|[coerce $(var)]|]
+  _ -> Nothing
+  where
+    var = varE . mkName $ "arg_" <> arg.name
+
 -- | How an @\<arg\>@ is in Haskell, from the XML: its type, a putter @type -> WirePut ()@,
 -- and a getter @WireGet (Either MessageError type)@ that fails on anything the type rules out.
 data ArgCodec = ArgCodec {argTy :: Type, putter :: Q Exp, getter :: Q Exp}
@@ -417,13 +449,14 @@ argCodec formatter from intName arg = case arg.argType of
   Spec.ArgFd -> ArgCodec (ConT ''Fd) [|putWlFd . WlFd|] [|maybe (Left MissingFd) (\(WlFd fd) -> Right fd) <$> getWlFd|]
   Spec.ArgString True -> ArgCodec (ConT ''WlString) [|putWlString|] [|first InvalidString <$> getWlString|]
   Spec.ArgString False -> ArgCodec (ConT ''WlText) [|putWlString . Just|] [|(maybe (Left NullString) Right <=< first InvalidString) <$> getWlString|]
-  Spec.ArgObject True (Just x) -> ArgCodec (AppT (ConT ''Maybe) $ tObject x) [|putWlObjectID . fmap toObjectID|] [|bimap BodyTooShort (fmap TObjectID) <$> getWlObjectID|]
-  Spec.ArgObject False (Just x) -> ArgCodec (tObject x) [|putWlObjectID . Just . toObjectID|] [|bimap InvalidObjectID TObjectID <$> getAnyObjectID|]
+  Spec.ArgObject True (Just x) -> ArgCodec (AppT (ConT ''Maybe) $ tRef x) [|putWlObjectID . fmap toObjectID|] [|(traverse ($resolve . TObjectID) <=< first BodyTooShort) <$> getWlObjectID|]
+  Spec.ArgObject False (Just x) -> ArgCodec (tRef x) [|putWlObjectID . Just . toObjectID|] [|($resolve . TObjectID <=< first InvalidObjectID) <$> getAnyObjectID|]
   Spec.ArgObject True Nothing -> mayRunOut ''WlObjectID [|putWlObjectID|] [|getWlObjectID|]
   Spec.ArgObject False Nothing -> ArgCodec (ConT ''AnyObjectID) [|putWlObjectID . Just|] [|first InvalidObjectID <$> getAnyObjectID|]
   where
     enumCodec ref = let n = enumTypeName intName ref in ArgCodec (ConT $ mkName n) (varE . mkName $ "put" <> n) (varE . mkName $ "get" <> n)
     tObject = AppT (ConT ''TObjectID) . ConT . mkName . formatter
+    tRef = AppT (ConT ''ObjRef) . ConT . mkName . formatter
     -- A @new_id@ is in the range of the side that sends it.
     (fromCon, fromT) = case from of
       Client -> (conE 'FromClient, PromotedT 'Client)

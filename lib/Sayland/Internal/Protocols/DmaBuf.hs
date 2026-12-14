@@ -25,7 +25,7 @@ import System.Posix (closeFd)
 -- Objects {{{
 
 -- | The object implementing t'Zwp_linux_dmabuf_v1'.
-newtype ZwpLinuxDmabufV1 = ZwpLinuxDmabufV1 {wlid :: TObjectID Zwp_linux_dmabuf_v1}
+newtype ZwpLinuxDmabufV1 = ZwpLinuxDmabufV1 {ref :: ObjRef Zwp_linux_dmabuf_v1}
 
 data Dmabuf = Dmabuf
   { dmabufFd :: Fd
@@ -44,7 +44,7 @@ data DmabufBuffer = DmabufBuffer
   }
 
 -- | The object implementing t'Zwp_linux_buffer_params_v1'.
-data ZwpLinuxBufferParamsV1 = ZwpLinuxBufferParamsV1 {wlid :: TObjectID Zwp_linux_buffer_params_v1, dmabufSet :: IORef [Dmabuf], paramsModifier :: IORef Word64, sampling_device :: IORef (Maybe WlArray)}
+data ZwpLinuxBufferParamsV1 = ZwpLinuxBufferParamsV1 {ref :: ObjRef Zwp_linux_buffer_params_v1, dmabufSet :: IORef [Dmabuf], paramsModifier :: IORef Word64, sampling_device :: IORef (Maybe WlArray)}
 
 data Tranche = Tranche
   { targetDevice :: WlArray
@@ -63,19 +63,19 @@ data Feedback = Feedback
 
 -- | The object implementing t'Zwp_linux_dmabuf_feedback_v1'.
 data ZwpLinuxDmabufFeedbackV1 = ZwpLinuxDmabufFeedbackV1
-  { wlid :: TObjectID Zwp_linux_dmabuf_feedback_v1
-  , feedbackSurface :: Maybe (TObjectID Wl_surface)
+  { ref :: ObjRef Zwp_linux_dmabuf_feedback_v1
+  , feedbackSurface :: Maybe (ObjRef Wl_surface)
   , feedbackState :: IORef Feedback
   , pendingFeedbackState :: IORef Feedback
   }
 
 -- | Builder for a feedback object with no format table or tranches yet.
-newFeedback :: TObjectID Zwp_linux_dmabuf_feedback_v1 -> Maybe (TObjectID Wl_surface) -> Wayland p ZwpLinuxDmabufFeedbackV1
-newFeedback wlid feedbackSurface = do
+newFeedback :: Maybe (ObjRef Wl_surface) -> Wayland p (ObjRef Zwp_linux_dmabuf_feedback_v1 -> ZwpLinuxDmabufFeedbackV1)
+newFeedback feedbackSurface = do
   let empty = Feedback{formatTable = [], tranches = [], pendingTranche = emptyTranche}
   feedbackState <- newIORef empty
   pendingFeedbackState <- newIORef empty
-  pure ZwpLinuxDmabufFeedbackV1{..}
+  pure $ \ref -> ZwpLinuxDmabufFeedbackV1{..}
 
 -- }}}
 
@@ -91,13 +91,13 @@ instance Object ZwpLinuxDmabufV1 where
     dmabufSet <- newIORef []
     paramsModifier <- newIORef 0
     sampling_device <- newIORef Nothing
-    registerObject msg ZwpLinuxBufferParamsV1{wlid = paramsId, ..}
+    void . registerObject msg paramsId $ \ref -> ZwpLinuxBufferParamsV1{..}
     forwardMessage dmabuf msg
-  onRequest dmabuf msg@(Request_zwp_linux_dmabuf_v1_get_surface_feedback feedbackId surfaceId) = do
-    registerObject msg =<< newFeedback feedbackId (Just surfaceId)
+  onRequest dmabuf msg@(Request_zwp_linux_dmabuf_v1_get_surface_feedback feedbackId surface) = do
+    void . registerObject msg feedbackId =<< newFeedback (Just surface)
     forwardMessage dmabuf msg
   onRequest dmabuf msg@(Request_zwp_linux_dmabuf_v1_get_default_feedback feedbackId) = do
-    registerObject msg =<< newFeedback feedbackId Nothing
+    void . registerObject msg feedbackId =<< newFeedback Nothing
     forwardMessage dmabuf msg
 
   onEvent dmabuf msg = do
@@ -134,7 +134,7 @@ instance Object ZwpLinuxBufferParamsV1 where
     -- On the client the fds belong to the application.
     onServer . void . liftIO . mkWeakIORef fdsOpen $ forM_ dmabufs (closeFd . (.dmabufFd))
     identity <- liftIO newUnique
-    registerObject msg WlBuffer{wlid = bufferId, width, height, buffer = Buffer DmabufBuffer{..}, identity}
+    void . registerObject msg bufferId $ \ref -> WlBuffer{ref, width, height, buffer = Buffer DmabufBuffer{..}, identity}
     forwardMessage params msg
   onRequest params msg@(Request_zwp_linux_buffer_params_v1_set_sampling_device dev) = do
     atomicWriteIORef params.sampling_device $ Just dev

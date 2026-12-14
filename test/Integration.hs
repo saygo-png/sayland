@@ -14,7 +14,7 @@ import GHC.IO.Handle (hClose, hFlush)
 import Network.Socket (ShutdownCmd (ShutdownBoth), shutdown)
 import Relude hiding (hFlush)
 import Sayland
-import Sayland.Internal.Core (TObjectID (..), closeConnection, getConnectionEnv, queueRawMessage, sendMessage)
+import Sayland.Internal.Core (TObjectID (..), closeConnection, getConnectionEnv, queueRawMessage, sendMessage, sendOutbox)
 import System.Directory (createDirectory, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Mem (performMajorGC)
 import System.Posix (FdOption (CloseOnExec), FileID, ShmOpenFlags (..), closeFd, createPipe, dup, fdToHandle, fileID, getFdStatus, ownerReadMode, ownerWriteMode, queryFdOption, setFdSize, shmOpen, shmUnlink, unionFileModes)
@@ -57,6 +57,10 @@ tests =
     , testCase "the compositor rejects an ID that is still in use" rejectsReusedID
     , testCase "the compositor rejects a message to an object that does not exist" rejectsUnknownObject
     , testCase "the compositor rejects a new ID that skips ahead" rejectsSkippedID
+    , testCase "the client reuses the ID of an object the compositor deleted, and a reference to it finds nothing" reusesClientID
+    , testCase "the compositor reuses the ID of an object the client destroyed" reusesCompositorID
+    , testCase "a message to or naming a destroyed object is not sent, even once its ID is reused" refusesDestroyedObject
+    , testCase "an event for an object the client destroys while handling it is ignored, with no reply" ignoresEventDestroyedMeanwhile
     , testCase "new IDs reach the compositor in order when threads create objects at once" concurrentNewIDs
     , testCase "a commit applies the pending state" commitAppliesState
     , testCase "a surface keeps one extension per type" surfaceExtensions
@@ -88,8 +92,8 @@ bindsGlobals = withSession $ \s -> do
   surface <- newObject wl_compositor #create_surface
   roundtrip
   liftIO $ do
-    compositorObject s shm.wlid >>= assertBool "the compositor has no wl_shm" . isJust
-    compositorObject s surface.wlid >>= assertBool "the compositor has no wl_surface" . isJust
+    compositorObject s shm.ref >>= assertBool "the compositor has no wl_shm" . isJust
+    compositorObject s surface.ref >>= assertBool "the compositor has no wl_surface" . isJust
 
 -- | A pool's fd is sent alongside @create_pool@. The compositor maps the same memory the client writes.
 passesFd :: Assertion
@@ -107,7 +111,7 @@ passesFd = withSession $ \s -> do
     handle <- liftIO $ fdToHandle fd
     liftIO $ BS.hPut handle (BS.pack pixels) >> hFlush handle
     roundtrip
-    compositorPool <- liftIO $ compositorObject s pool.wlid
+    compositorPool <- liftIO $ compositorObject s pool.ref
     case compositorPool of
       Nothing -> liftIO $ assertFailure "the compositor has no wl_shm_pool"
       Just (WlShmPool{mapping}) -> do
@@ -142,7 +146,7 @@ closesPoolFdOnDisconnect = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd 
 -- | The compositor's copy of a pool's fd, and the file it is open on.
 compositorPoolFd :: Session -> WlShmPool -> Wayland Client (Fd, FileID)
 compositorPoolFd s pool =
-  liftIO (compositorObject s pool.wlid) >>= \case
+  liftIO (compositorObject s pool.ref) >>= \case
     Nothing -> liftIO $ assertFailure "the compositor has no wl_shm_pool"
     Just WlShmPool{fd} -> liftIO $ (fd,) . fileID <$> getFdStatus fd
 
@@ -168,7 +172,7 @@ bufferOutlivesPool = withSession $ \s -> withSharedMemory pixels $ \fd -> do
   sendMsg pool #destroy
   roundtrip
   liftIO performMajorGC
-  liftIO (compositorObject s buffer.wlid) >>= \case
+  liftIO (compositorObject s buffer.ref) >>= \case
     Just WlBuffer{buffer = Buffer b}
       | Just ShmBuffer{mapping = ShmMapping{ptr}} <- cast b ->
           liftIO $ withForeignPtr ptr (peekArray (length pixels) . castPtr) >>= (@?= pixels)
@@ -184,11 +188,11 @@ fdsAheadOfMessages = withSession $ \s -> do
   liftIO . bracket (replicateM 100 sharedMemory) (mapM_ closeFd) $ \fds -> usingReaderT env $ do
     pools <- replicateM (length fds) newObjectID
     for_ (zip pools (fds : repeat [])) $ \(pool, carried) ->
-      queueRawMessage (toObjectID shm.wlid) 0 (putObjectID pool >> mapM_ (putWlFd . WlFd) carried >> putWlInt 64)
+      queueRawMessage (toObjectID shm.ref) 0 (putObjectID pool >> mapM_ (putWlFd . WlFd) carried >> putWlInt 64)
     roundtrip
     for_ (zip pools fds) $ \(pool, fd) -> liftIO $ do
       file <- fileID <$> getFdStatus fd
-      compositorObject s (TObjectID $ FromClient pool) >>= \case
+      asCompositor s (getInterface . TObjectID $ FromClient pool) >>= \case
         Just WlShmPool{fd = compositorFd} -> (fileID <$> getFdStatus compositorFd) >>= (@?= file)
         Nothing -> assertFailure "the compositor has no wl_shm_pool"
   where
@@ -208,7 +212,7 @@ readsFormatTable = withSession $ \s -> withSharedMemory (formatTable formats) $ 
   roundtrip
   liftIO
     . asCompositor s
-    $ getInterface feedback.wlid
+    $ getInterface feedback.ref.refID
     >>= \case
       Nothing -> liftIO $ assertFailure "the compositor has no zwp_linux_dmabuf_feedback_v1"
       Just compositorFeedback -> do
@@ -222,6 +226,8 @@ readsFormatTable = withSession $ \s -> withSharedMemory (formatTable formats) $ 
 
 -- | The compositor sends a format table to a feedback object the client has destroyed, then one to a live one, as it
 -- would if it had not read the destroy yet. The live one must get its own table, not the destroyed one's.
+-- The compositor queues its events at once, and the client destroys the object on reading the first, so the events
+-- are sent before the destroy arrives and read after it is sent.
 zombieEventFds :: Assertion
 zombieEventFds = withSession $ \s -> withSharedMemory (formatTable stale) $ \staleFd -> withSharedMemory (formatTable fresh) $ \freshFd -> do
   dmabuf <- bindToInterface Zwp_linux_dmabuf_v1 s.registry
@@ -229,14 +235,23 @@ zombieEventFds = withSession $ \s -> withSharedMemory (formatTable stale) $ \sta
   live <- newObject dmabuf #get_default_feedback
   roundtrip
   let compositorFeedback feedback =
-        liftIO . asCompositor s $ getInterface feedback.wlid >>= maybe (liftIO $ assertFailure "the compositor has no feedback") pure
+        liftIO . asCompositor s $ getInterface feedback.ref.refID >>= maybe (liftIO $ assertFailure "the compositor has no feedback") pure
   compositorDestroyed <- compositorFeedback destroyed
   compositorLive <- compositorFeedback live
-  sendMsg destroyed #destroy
-  liftIO . asCompositor s $ do
-    sendMsg compositorDestroyed $ Event_zwp_linux_dmabuf_feedback_v1_format_table staleFd (tableSize stale)
-    sendMsg compositorLive $ Event_zwp_linux_dmabuf_feedback_v1_format_table freshFd (tableSize fresh)
-    sendMsg compositorLive Event_zwp_linux_dmabuf_feedback_v1_done
+  env <- getConnectionEnv
+  modifyIORef env.eventHandlers . (:) . HandleBefore $ \_ -> \case
+    Event_zwp_linux_dmabuf_feedback_v1_tranche_done -> sendMsg destroyed #destroy
+    _ -> pass
+  liftIO
+    . asCompositor s
+    $ sendOutbox
+    . mconcat
+    =<< sequence
+      [ emitMsg compositorLive Event_zwp_linux_dmabuf_feedback_v1_tranche_done
+      , emitMsg compositorDestroyed $ Event_zwp_linux_dmabuf_feedback_v1_format_table staleFd (tableSize stale)
+      , emitMsg compositorLive $ Event_zwp_linux_dmabuf_feedback_v1_format_table freshFd (tableSize fresh)
+      , emitMsg compositorLive Event_zwp_linux_dmabuf_feedback_v1_done
+      ]
   roundtrip
   received <- readIORef live.feedbackState
   liftIO $ received.formatTable @?= fresh
@@ -255,7 +270,7 @@ noZombieOfServerObject = withSession $ \s -> do
   sendMsg offer #destroy
   env <- getConnectionEnv
   zombies <- readTVarIO env.zombies
-  liftIO $ Map.keys zombies @?= []
+  liftIO . assertBool "the client keeps a zombie of the offer" . not $ Map.member (toObjectID offer.ref) zombies
 
 -- | @delete_id@ acknowledges that the client deleted an object it created, so it may reuse the ID.
 noDeleteIdForServerObject :: Assertion
@@ -268,20 +283,20 @@ noDeleteIdForServerObject = withSession $ \s -> do
     _ -> pass
   sendMsg offer #destroy
   roundtrip
-  readIORef deleted >>= liftIO . (@?= []) . filter (== fromAnyObjectID (toObjectID offer.wlid))
+  readIORef deleted >>= liftIO . (@?= []) . filter (== fromAnyObjectID (toObjectID offer.ref))
 
 -- | Have the compositor create a @wl_data_offer@ for the client, and give the client's.
 compositorCreatedOffer :: Session -> Wayland Client WlDataOffer
 compositorCreatedOffer s = do
   seat <- bindToInterface Wl_seat s.registry
   manager <- bindToInterface Wl_data_device_manager s.registry
-  device <- newObject manager $ #get_data_device seat.wlid
+  device <- newObject manager $ #get_data_device seat.ref
   roundtrip
   offer :: WlDataOffer <- liftIO . asCompositor s $ do
-    compositorDevice <- getInterface device.wlid >>= maybe (liftIO $ assertFailure "the compositor has no wl_data_device") pure
+    compositorDevice <- getInterface device.ref.refID >>= maybe (liftIO $ assertFailure "the compositor has no wl_data_device") pure
     newObject compositorDevice Event_wl_data_device_data_offer
   roundtrip
-  getInterface offer.wlid >>= maybe (liftIO $ assertFailure "the client has no wl_data_offer") pure
+  getInterface offer.ref.refID >>= maybe (liftIO $ assertFailure "the client has no wl_data_offer") pure
 
 -- | The bytes of a dmabuf format table: each entry is a u32 format, 4 bytes of padding and a u64 modifier, little endian
 -- on this machine.
@@ -297,8 +312,8 @@ rejectsBufferPastPool = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> 
   pool <- newObject shm $ #create_pool fd 64
   buffer <- newObjectID
   -- 5 rows of 16 bytes need 80 bytes.
-  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 5 16 #argb8888) pool.wlid
-  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_stride
+  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 5 16 #argb8888) pool.ref
+  liftIO $ expectErrorOn s (toObjectID pool.ref) Enum_wl_shm_error_invalid_stride
 
 -- | 16 rows of 4 bytes fit in 64 bytes, but the last row of 4 argb8888 pixels would end at byte 76.
 rejectsShortStride :: Assertion
@@ -306,30 +321,30 @@ rejectsShortStride = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
   shm <- bindToInterface Wl_shm s.registry
   pool <- newObject shm $ #create_pool fd 64
   buffer <- newObjectID
-  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 16 4 #argb8888) pool.wlid
-  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_stride
+  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 16 4 #argb8888) pool.ref
+  liftIO $ expectErrorOn s (toObjectID pool.ref) Enum_wl_shm_error_invalid_stride
 
 rejectsUnadvertisedFormat :: Assertion
 rejectsUnadvertisedFormat = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
   shm <- bindToInterface Wl_shm s.registry
   pool <- newObject shm $ #create_pool fd 64
   buffer <- newObjectID
-  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 4 16 #abgr8888) pool.wlid
-  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_format
+  sendMessage (Request_wl_shm_pool_create_buffer (TObjectID $ FromClient buffer) 0 4 4 16 #abgr8888) pool.ref
+  liftIO $ expectErrorOn s (toObjectID pool.ref) Enum_wl_shm_error_invalid_format
 
 rejectsShrinkingPool :: Assertion
 rejectsShrinkingPool = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
   shm <- bindToInterface Wl_shm s.registry
   pool <- newObject shm $ #create_pool fd 64
-  sendMessage (Request_wl_shm_pool_resize 32) pool.wlid
-  liftIO $ expectErrorOn s (toObjectID pool.wlid) Enum_wl_shm_error_invalid_fd
+  sendMessage (Request_wl_shm_pool_resize 32) pool.ref
+  liftIO $ expectErrorOn s (toObjectID pool.ref) Enum_wl_shm_error_invalid_fd
 
 rejectsEmptyPool :: Assertion
 rejectsEmptyPool = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd -> do
   shm <- bindToInterface Wl_shm s.registry
   pool <- newObjectID
-  sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) fd 0) shm.wlid
-  liftIO $ expectErrorOn s (toObjectID shm.wlid) Enum_wl_shm_error_invalid_stride
+  sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) fd 0) shm.ref
+  liftIO $ expectErrorOn s (toObjectID shm.ref) Enum_wl_shm_error_invalid_stride
 
 -- | A pipe can't be mapped.
 rejectsUnmappableFd :: Assertion
@@ -338,8 +353,8 @@ rejectsUnmappableFd = withSession $ \s -> do
   pool <- newObjectID
   env <- ask
   liftIO . bracket createPipe (\(r, w) -> closeFd r >> closeFd w) $ \(readEnd, _) -> usingReaderT env $ do
-    sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) readEnd 64) shm.wlid
-    liftIO $ expectErrorOn s (toObjectID shm.wlid) Enum_wl_shm_error_invalid_fd
+    sendMessage (Request_wl_shm_create_pool (TObjectID $ FromClient pool) readEnd 64) shm.ref
+    liftIO $ expectErrorOn s (toObjectID shm.ref) Enum_wl_shm_error_invalid_fd
 
 -- | Planes with a modifier other than 0 are accepted, and planes with different modifiers are refused.
 dmabufModifiers :: Assertion
@@ -359,9 +374,9 @@ rejectsMotionWithoutEnter :: Assertion
 rejectsMotionWithoutEnter = withSession $ \s -> do
   seat <- bindToInterface Wl_seat s.registry
   manager <- bindToInterface Wl_data_device_manager s.registry
-  device <- newObject manager $ #get_data_device seat.wlid
+  device <- newObject manager $ #get_data_device seat.ref
   roundtrip
-  liftIO . asCompositor s $ sendMessage (Event_wl_data_device_motion 0 (WlFixed 0) (WlFixed 0)) device.wlid
+  liftIO . asCompositor s $ sendMessage (Event_wl_data_device_motion 0 (WlFixed 0) (WlFixed 0)) device.ref
   ended <- liftIO . timeout 5_000_000 $ takeMVar s.clientLoopEnded
   liftIO $ case fromException =<< ended of
     Just (_ :: ProtocolError) -> pass
@@ -371,7 +386,7 @@ concurrentSelections :: Assertion
 concurrentSelections = withSession $ \s -> do
   seat <- bindToInterface Wl_seat s.registry
   manager <- bindToInterface Wl_data_device_manager s.registry
-  device <- newObject manager $ #get_data_device seat.wlid
+  device <- newObject manager $ #get_data_device seat.ref
   env <- ask
   let setSelections = usingReaderT env . replicateM_ 2000 . sendMsg device $ #set_selection Nothing 0
   threads <- liftIO . replicateM 2 $ do
@@ -424,14 +439,14 @@ reportsViolation = withSession $ \s -> do
   oid <- newObjectID
   case [name | (name, (iface, _)) <- Map.toList globals, iface == [wl|wl_compositor|]] of
     [] -> liftIO $ assertFailure "wl_compositor is not advertised"
-    name : _ -> sendMessage (Request_wl_registry_bind name (WlNewId [wl|wl_compositor|] 0 oid)) s.registry.wlid
+    name : _ -> sendMessage (Request_wl_registry_bind name (WlNewId [wl|wl_compositor|] 0 oid)) s.registry.ref
   liftIO $ expectProtocolError s Err_invalid_method
 
 -- | A message the compositor cannot decode ends the connection with a @wl_display.error@.
 reportsMalformed :: Assertion
 reportsMalformed = withSession $ \s -> do
   -- wl_display.sync, with the null object for its callback.
-  queueRawMessage (toObjectID s.display.wlid) 0 (putWlUInt 0)
+  queueRawMessage (toObjectID s.display.ref) 0 (putWlUInt 0)
   liftIO $ expectProtocolError s Err_invalid_method
 
 -- | A request too large for the compositor to accept is refused before it is sent, and the connection carries on.
@@ -452,7 +467,7 @@ refusedNewObjectFreesID = withSession $ \s -> do
   shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
   surface <- newObject compositor #create_surface
   let namespace = wlTextLossy . toText $ replicate maxMessageSize 'a'
-  refused <- (False <$ newObject shell (#get_layer_surface surface.wlid Nothing #top namespace)) `catchW` \(_ :: InvalidSize) -> pure True
+  refused <- (False <$ newObject shell (#get_layer_surface surface.ref Nothing #top namespace)) `catchW` \(_ :: InvalidSize) -> pure True
   liftIO $ assertBool "the request was sent" refused
   void $ newObject compositor #create_surface
   roundtrip
@@ -460,10 +475,72 @@ refusedNewObjectFreesID = withSession $ \s -> do
 -- | Like libwayland, the compositor ends the connection when a new ID skips the next one the client may use.
 rejectsSkippedID :: Assertion
 rejectsSkippedID = withSession $ \s -> do
-  _skipped <- newObjectID
-  oid <- newObjectID
-  sendMessage (Request_wl_display_get_registry . TObjectID $ FromClient oid) s.display.wlid
+  sendMessage (Request_wl_display_get_registry . TObjectID . FromClient $ mkObjectID @Client @1000) s.display.ref
   liftIO $ expectProtocolError s Err_invalid_object
+
+-- | Once the compositor's @delete_id@ arrives, the client gives the ID to a new object. A reference to the object it
+-- destroyed does not find the new one.
+reusesClientID :: Assertion
+reusesClientID = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  region <- newObject compositor #create_region
+  sendMsg region #destroy
+  roundtrip
+  -- The roundtrip's wl_callback was freed after the region, so its ID is reused first.
+  regions :: [WlRegion] <- replicateM 2 $ newObject compositor #create_region
+  roundtrip
+  stale <- readObjRef region.ref
+  liftIO $ do
+    assertBool "the ID was not reused" $ region.ref.refID `elem` map (.ref.refID) regions
+    assertBool "the reference finds the new object" $ isNothing stale
+
+-- | Once the client destroys an object the compositor created, the compositor gives its ID to a new object.
+reusesCompositorID :: Assertion
+reusesCompositorID = withSession $ \s -> do
+  offer <- compositorCreatedOffer s
+  sendMsg offer #destroy
+  roundtrip
+  next <- compositorCreatedOffer s
+  liftIO $ next.ref.refID @?= offer.ref.refID
+
+-- | A message to or naming a destroyed object is not sent, even once a new object has its ID.
+refusesDestroyedObject :: Assertion
+refusesDestroyedObject = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  surface <- newObject compositor #create_surface
+  region <- newObject compositor #create_region
+  sendMsg region #destroy
+  roundtrip
+  regions :: [WlRegion] <- replicateM 2 $ newObject compositor #create_region
+  let refused send = (False <$ send) `catchW` \(DestroyedObject _) -> pure True
+  to <- refused $ sendMsg region #destroy
+  naming <- refused . sendMsg surface . #set_input_region $ Just region.ref
+  roundtrip
+  alive <- liftIO $ traverse (compositorObject @WlRegion s . (.ref)) regions
+  liftIO $ do
+    assertBool "a message to the destroyed region was sent" to
+    assertBool "a message naming the destroyed region was sent" naming
+    assertBool "a new region was destroyed" $ all isJust alive
+
+-- | The client answers a ping itself. If it destroys the @xdg_wm_base@ while handling the ping, the ping counts as one
+-- that reached it once destroyed: no pong is sent, no t'HandleAfter' handler runs, and the client keeps going.
+ignoresEventDestroyedMeanwhile :: Assertion
+ignoresEventDestroyedMeanwhile = withSession $ \s -> do
+  wmBase <- bindToInterface Xdg_wm_base s.registry
+  env <- getConnectionEnv
+  handledAfter <- newIORef False
+  modifyIORef env.eventHandlers $ \handlers ->
+    [ HandleBefore $ \_ -> \case Event_xdg_wm_base_ping _ -> sendMsg wmBase #destroy
+    , HandleAfter $ \_ -> \case Event_xdg_wm_base_ping _ -> writeIORef handledAfter True
+    ]
+      <> handlers
+  roundtrip
+  liftIO . asCompositor s $ getInterface wmBase.ref.refID >>= traverse_ (`sendMsg` Event_xdg_wm_base_ping 1)
+  roundtrip
+  ranAfter <- readIORef handledAfter
+  liftIO $ do
+    tryReadMVar s.clientLoopEnded >>= \ended -> assertBool ("the connection ended: " <> show ended) (isNothing ended)
+    assertBool "the HandleAfter handler ran for the ignored ping" $ not ranAfter
 
 -- | Threads creating objects at the same time still send their new IDs in the order they were allocated.
 concurrentNewIDs :: Assertion
@@ -509,14 +586,14 @@ syncedSubsurfaceWaits = withSession $ \s -> do
   subcompositor <- bindToInterface Wl_subcompositor s.registry
   parent <- newObject wl_compositor #create_surface
   child <- newObject wl_compositor #create_surface
-  void . newObject subcompositor $ #get_subsurface child.wlid parent.wlid
+  void . newObject subcompositor $ #get_subsurface child.ref parent.ref
   sendMsg child $ #set_buffer_scale 2
   sendMsg child #commit
   sendMsg child $ #set_buffer_scale 3
   sendMsg child #commit
   scales s child >>=@?== (1, 1)
   liftIO $ do
-    Just compositorParent <- compositorObject s parent.wlid
+    Just compositorParent <- compositorObject s parent.ref
     syncUpdates <- (.cuSyncUpdates) <$> readIORef compositorParent.pendingState
     length syncUpdates @?= 1
   sendMsg parent #commit
@@ -552,8 +629,8 @@ nestedSyncedCommitsMerge = withSession $ \s -> do
   root <- newObject wl_compositor #create_surface
   middle <- newObject wl_compositor #create_surface
   inner <- newObject wl_compositor #create_surface
-  void . newObject subcompositor $ #get_subsurface middle.wlid root.wlid
-  void . newObject subcompositor $ #get_subsurface inner.wlid middle.wlid
+  void . newObject subcompositor $ #get_subsurface middle.ref root.ref
+  void . newObject subcompositor $ #get_subsurface inner.ref middle.ref
   for_ [2, 3] $ \scale -> do
     sendMsg inner $ #set_buffer_scale scale
     sendMsg inner #commit
@@ -679,14 +756,14 @@ rejectsSecondFifo = withSession $ \s -> do
   wl_compositor <- bindToInterface Wl_compositor s.registry
   surface <- newObject wl_compositor #create_surface
   manager <- bindToInterface Wp_fifo_manager_v1 s.registry
-  _ <- newObject manager $ #get_fifo surface.wlid
+  _ <- newObject manager $ #get_fifo surface.ref
   oid <- newObjectID
-  sendMessage (Request_wp_fifo_manager_v1_get_fifo (TObjectID $ FromClient oid) surface.wlid) manager.wlid
+  sendMessage (Request_wp_fifo_manager_v1_get_fifo (TObjectID $ FromClient oid) surface.ref) manager.ref
   liftIO $ do
     ended <- takeMVar s.clientLoopEnded
     case fromException ended of
       Just (e :: ProtocolError) -> do
-        e.object @?= Just (toObjectID manager.wlid)
+        e.object @?= Just (toObjectID manager.ref)
         e.code @?= errorCode Enum_wp_fifo_manager_v1_error_already_exists
       Nothing -> assertFailure $ "the connection ended with something else: " <> displayException ended
 
@@ -694,7 +771,7 @@ rejectsSecondFifo = withSession $ \s -> do
 withFifo :: Session -> WlSurface -> Wayland Client WpFifoV1
 withFifo s surface = do
   manager <- bindToInterface Wp_fifo_manager_v1 s.registry
-  fifo <- newObject manager $ #get_fifo surface.wlid
+  fifo <- newObject manager $ #get_fifo surface.ref
   roundtrip
   pure fifo
 
@@ -705,13 +782,13 @@ withSubsurface s = do
   subcompositor <- bindToInterface Wl_subcompositor s.registry
   parent <- newObject wl_compositor #create_surface
   child <- newObject wl_compositor #create_surface
-  subsurface <- newObject subcompositor $ #get_subsurface child.wlid parent.wlid
+  subsurface <- newObject subcompositor $ #get_subsurface child.ref parent.ref
   roundtrip
   pure (parent, child, subsurface)
 
 -- | The compositor's object for a surface the client made.
 onCompositor :: Session -> WlSurface -> Wayland Client WlSurface
-onCompositor s surface = liftIO $ compositorObject s surface.wlid >>= maybe (assertFailure "the compositor has no wl_surface") pure
+onCompositor s surface = liftIO $ compositorObject s surface.ref >>= maybe (assertFailure "the compositor has no wl_surface") pure
 
 -- | A surface's current state on the client and on the compositor, after a roundtrip.
 states :: Session -> WlSurface -> Wayland Client (SurfaceState, SurfaceState)
@@ -727,7 +804,7 @@ scales s surface = do
   roundtrip
   client <- (.sBufferScale) <$> readTVarIO surface.state
   compositor <-
-    liftIO $ compositorObject s surface.wlid >>= \case
+    liftIO $ compositorObject s surface.ref >>= \case
       Nothing -> assertFailure "the compositor has no wl_surface"
       Just compositorSurface -> (.sBufferScale) <$> readTVarIO compositorSurface.state
   pure (client, compositor)
@@ -747,7 +824,7 @@ eventLoopThrows = withCompositor $ \path _ -> do
     display <- getWlDisplay
     registry <- newObject display #get_registry
     -- A second registry with the same ID breaks the protocol.
-    sendMessage (Request_wl_display_get_registry registry.wlid) display.wlid
+    sendMessage (Request_wl_display_get_registry registry.ref.refID) display.ref
     untilDisconnected
   case result of
     Left (e :: ProtocolError) -> e.code @?= errorCode Err_invalid_object
@@ -779,14 +856,14 @@ serverIDsDoNotCollide :: Assertion
 serverIDsDoNotCollide = withSession $ \s -> do
   seat <- bindToInterface Wl_seat s.registry
   manager <- bindToInterface Wl_data_device_manager s.registry
-  device <- newObject manager $ #get_data_device seat.wlid
+  device <- newObject manager $ #get_data_device seat.ref
   roundtrip
   offer <- liftIO . asCompositor s $ do
-    compositorDevice <- getInterface device.wlid >>= maybe (error "the compositor has no wl_data_device") pure
+    compositorDevice <- getInterface device.ref.refID >>= maybe (error "the compositor has no wl_data_device") pure
     newObject compositorDevice Event_wl_data_device_data_offer
   roundtrip
-  liftIO $ assertBool "the offer's ID is not in the server's range" (fromAnyObjectID (toObjectID offer.wlid) >= 0xff000000)
-  getInterface s.registry.wlid >>= liftIO . assertBool "the client's registry was replaced" . isJust
+  liftIO $ assertBool "the offer's ID is not in the server's range" (fromAnyObjectID (toObjectID offer.ref) >= 0xff000000)
+  getInterface s.registry.ref.refID >>= liftIO . assertBool "the client's registry was replaced" . isJust
   void $ bindToInterface Wl_compositor s.registry -- the registry still works
   roundtrip
 
@@ -797,13 +874,13 @@ rejectsUnknownObject = withSession $ \s -> do
   sendMsg shm #release
   roundtrip
   -- wl_shm.create_pool on the released wl_shm.
-  queueRawMessage (toObjectID shm.wlid) 0 (putWlUInt 0 >> putWlInt 0)
+  queueRawMessage (toObjectID shm.ref) 0 (putWlUInt 0 >> putWlInt 0)
   liftIO $ expectProtocolError s Err_invalid_object
 
 -- | A new object with the ID of an object that still exists ends the connection, instead of replacing that object.
 rejectsReusedID :: Assertion
 rejectsReusedID = withSession $ \s -> do
-  sendMessage (Request_wl_display_get_registry s.registry.wlid) s.display.wlid
+  sendMessage (Request_wl_display_get_registry s.registry.ref.refID) s.display.ref
   liftIO $ expectProtocolError s Err_invalid_object
 
 -- | Run a client against a compositor. Both from this library.
@@ -853,12 +930,12 @@ asCompositor s act =
     _ -> assertFailure $ "the compositor has " <> show (Map.size clients) <> " clients, not 1"
 
 -- | Get an object from the compositor from its only client.
-compositorObject :: (Object o) => Session -> TObjectID (IfaceOf o) -> IO (Maybe o)
-compositorObject s = asCompositor s . getInterface
+compositorObject :: (Object o) => Session -> ObjRef (IfaceOf o) -> IO (Maybe o)
+compositorObject s = asCompositor s . getInterface . (.refID)
 
 -- | The client's connection ends with a @wl_display.error@ about the display, with this code.
 expectProtocolError :: Session -> Enum_wl_display_error -> Assertion
-expectProtocolError s = expectErrorOn s (toObjectID s.display.wlid)
+expectProtocolError s = expectErrorOn s (toObjectID s.display.ref)
 
 -- | The client's connection ends with a @wl_display.error@ about this object, with this code.
 expectErrorOn :: (ErrorCode e) => Session -> AnyObjectID -> e -> Assertion

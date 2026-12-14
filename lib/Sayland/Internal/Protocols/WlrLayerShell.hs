@@ -11,10 +11,10 @@ import Sayland.Internal.Protocols.WlrLayerShell.Generated
 -- Objects {{{
 
 -- | The object implementing t'Zwlr_layer_shell_v1'.
-newtype ZwlrLayerShellV1 = ZwlrLayerShellV1 {wlid :: TObjectID Zwlr_layer_shell_v1}
+newtype ZwlrLayerShellV1 = ZwlrLayerShellV1 {ref :: ObjRef Zwlr_layer_shell_v1}
 
 -- | The object implementing t'Zwlr_layer_surface_v1'.
-newtype ZwlrLayerSurfaceV1 = ZwlrLayerSurfaceV1 {wlid :: TObjectID Zwlr_layer_surface_v1}
+newtype ZwlrLayerSurfaceV1 = ZwlrLayerSurfaceV1 {ref :: ObjRef Zwlr_layer_surface_v1}
 
 -- }}}
 
@@ -25,7 +25,7 @@ instance Global ZwlrLayerShellV1
 instance Object ZwlrLayerShellV1 where
   type IfaceOf ZwlrLayerShellV1 = Zwlr_layer_shell_v1
   onRequest shell msg@(Request_zwlr_layer_shell_v1_get_layer_surface layerSurfaceId _surfaceId _outputId _layer _namespace) = do
-    registerObject msg ZwlrLayerSurfaceV1{wlid = layerSurfaceId}
+    _ <- registerObject msg layerSurfaceId ZwlrLayerSurfaceV1
     forwardMessage shell msg
   onRequest shell msg@Request_zwlr_layer_shell_v1_destroy =
     forwardAndDrop shell msg

@@ -19,18 +19,18 @@ import Sayland.Wire
 -- Objects {{{
 
 -- | The object implementing t'Ext_workspace_manager_v1'.
-data ExtWorkspaceManagerV1 = ExtWorkspaceManagerV1 {wlid :: TObjectID Ext_workspace_manager_v1, stopped :: TVar Bool}
+data ExtWorkspaceManagerV1 = ExtWorkspaceManagerV1 {ref :: ObjRef Ext_workspace_manager_v1, stopped :: TVar Bool}
 
 -- | The object implementing t'Ext_workspace_group_handle_v1'.
 data ExtWorkspaceGroupHandleV1 = ExtWorkspaceGroupHandleV1
-  { wlid :: TObjectID Ext_workspace_group_handle_v1
+  { ref :: ObjRef Ext_workspace_group_handle_v1
   , groupWorkspaces :: TVar [ExtWorkspaceHandleV1]
   , alive :: TVar Bool
   }
 
 -- | The object implementing t'Ext_workspace_handle_v1'.
 data ExtWorkspaceHandleV1 = ExtWorkspaceHandleV1
-  { wlid :: TObjectID Ext_workspace_handle_v1
+  { ref :: ObjRef Ext_workspace_handle_v1
   , workspaceGroups :: TVar [ExtWorkspaceGroupHandleV1]
   , hasId :: TVar Bool
   , alive :: TVar Bool
@@ -49,8 +49,8 @@ addToGroup group workspace = do
 -- | Remove a workspace from a group.
 removeFromGroup :: ExtWorkspaceGroupHandleV1 -> ExtWorkspaceHandleV1 -> STM ()
 removeFromGroup group workspace = do
-  modifyTVar' group.groupWorkspaces $ filter (\w -> w.wlid /= workspace.wlid)
-  modifyTVar' workspace.workspaceGroups $ filter (\g -> g.wlid /= group.wlid)
+  modifyTVar' group.groupWorkspaces $ filter (\w -> w.ref /= workspace.ref)
+  modifyTVar' workspace.workspaceGroups $ filter (\g -> g.ref /= group.ref)
 
 -- | Remove all workspaces from a group.
 removeAllWorkspaces :: ExtWorkspaceGroupHandleV1 -> STM ()
@@ -62,9 +62,9 @@ removeFromAllGroups workspace = readTVar workspace.workspaceGroups >>= traverse_
 
 -- | Look up the workspace an event refers to. Only the compositor checks it exists,
 -- a client can receive an event referring to a workspace it already destroyed.
-getWorkspace :: (Message m) => m -> TObjectID Ext_workspace_handle_v1 -> Wayland p (Maybe ExtWorkspaceHandleV1)
+getWorkspace :: (Message m) => m -> ObjRef Ext_workspace_handle_v1 -> Wayland p (Maybe ExtWorkspaceHandleV1)
 getWorkspace msg workspaceId = do
-  workspace <- getInterface workspaceId
+  workspace <- readObjRef workspaceId
   when (isNothing workspace)
     . onServer
     $ protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|ext_workspace_group_handle_v1: workspace does not exist|]
@@ -88,19 +88,15 @@ instance Object ExtWorkspaceManagerV1 where
     forwardMessage manager msg
 
   onEvent manager msg@(Event_ext_workspace_manager_v1_workspace_group groupId) = do
-    group <- atomically $ do
-      groupWorkspaces <- newTVar []
-      alive <- newTVar True
-      pure ExtWorkspaceGroupHandleV1{wlid = groupId, groupWorkspaces, alive}
-    registerObject msg group
+    groupWorkspaces <- newTVarIO []
+    alive <- newTVarIO True
+    void . registerObject msg groupId $ \ref -> ExtWorkspaceGroupHandleV1{ref, groupWorkspaces, alive}
     forwardMessage manager msg
   onEvent manager msg@(Event_ext_workspace_manager_v1_workspace workspaceId) = do
-    workspace <- atomically $ do
-      workspaceGroups <- newTVar []
-      hasId <- newTVar False
-      alive <- newTVar True
-      pure ExtWorkspaceHandleV1{wlid = workspaceId, workspaceGroups, hasId, alive}
-    registerObject msg workspace
+    workspaceGroups <- newTVarIO []
+    hasId <- newTVarIO False
+    alive <- newTVarIO True
+    void . registerObject msg workspaceId $ \ref -> ExtWorkspaceHandleV1{ref, workspaceGroups, hasId, alive}
     forwardMessage manager msg
   onEvent manager msg@Event_ext_workspace_manager_v1_done =
     forwardMessage manager msg
@@ -152,7 +148,7 @@ instance Object ExtWorkspaceHandleV1 where
   onRequest workspace msg@Request_ext_workspace_handle_v1_deactivate =
     forwardMessage workspace msg
   onRequest workspace msg@(Request_ext_workspace_handle_v1_assign groupId) =
-    getInterface groupId >>= \case
+    readObjRef groupId >>= \case
       Just ExtWorkspaceGroupHandleV1{} -> forwardMessage workspace msg
       Nothing -> protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|ext_workspace_handle_v1.assign: workspace group does not exist|]
   onRequest workspace msg@Request_ext_workspace_handle_v1_remove =

@@ -9,6 +9,8 @@ import Control.Monad
 import Control.Monad.Reader (ask, liftIO, runReaderT)
 import Data.Data
 import Data.Map qualified as Map
+import Data.Maybe (listToMaybe)
+import Data.Word (Word64)
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Wire
@@ -18,8 +20,8 @@ import Sayland.Wire
 newObjectID :: (IDRange p, KnownPerspective p) => Wayland p (ObjectID p)
 newObjectID = withNewObjectID pure
 
--- | Error saying: Sayland ran out of numbers for `objectID`'s.
--- Will be thrown when there are IDs that were used, but got freed as we don't implement object ID reuse.
+-- | Error saying: Sayland ran out of numbers for `objectID`'s. Every ID of this side's range is in use,
+-- or is waiting for the peer to free it.
 data ObjectIDsExhausted = ObjectIDsExhausted
   deriving stock (Show)
   deriving anyclass (Exception)
@@ -31,14 +33,19 @@ withNewObjectID :: (IDRange p, KnownPerspective p) => (ObjectID p -> Wayland p a
 withNewObjectID send = do
   env <- getConnectionEnv
   waylandEnv <- ask
-  liftIO . modifyMVar env.counter $ \current -> do
-    oid <- maybe (throwIO ObjectIDsExhausted) pure current
+  liftIO . modifyMVar env.counter $ \next -> do
+    reused <- atomically . stateTVar env.freeIDs $ \ids -> (objectID . fromAnyObjectID =<< listToMaybe ids, drop 1 ids)
+    (oid, next') <- case reused of
+      Just oid -> pure (oid, next)
+      Nothing -> maybe (throwIO ObjectIDsExhausted) (\oid -> pure (oid, succObjectID oid)) next
     -- The ID is given back if the message isn't sent, so no object the handler registered may keep it.
-    let forget = atomically . modifyTVar' env.objects . Map.delete $ toAnyObjectID oid
+    let forget = atomically $ do
+          modifyTVar' env.objects . Map.delete $ toAnyObjectID oid
+          forM_ reused $ \i -> modifyTVar' env.freeIDs (toAnyObjectID i :)
     result <- runReaderT (send oid) waylandEnv `onException` forget
-    pure (succObjectID oid, result)
+    pure (next', result)
 
--- | Create an object and tell the peer about it, like @newObject subcompositor $ #get_subsurface child.wlid parent.wlid@.
+-- | Create an object and tell the peer about it, like @newObject subcompositor $ #get_subsurface child.ref parent.ref@.
 -- Used by users to create objects. Should not be used in handler implementations.
 --
 -- The object is looked up after its handler registered it and before the message goes out.
@@ -57,6 +64,7 @@ newObject parent mkMsg = withNewObjectID $ \i -> do
 -- | Apply a handler associated with a message and then send it. If the message is malformed
 -- i.e the handler throws t`ProtocolError`, this will throw t`InvalidMessage` and the message will NOT be sent.
 -- A message larger than `maxMessageSize` is not sent either: this throws t`SizeTooLarge`, after the handler has run.
+-- A message to or naming a destroyed object is not sent either: this throws t`DestroyedObject`, even if its ID was reused.
 -- If necessary raw messages without state changes can be sent using the internal `sendMessage`
 --
 -- With @OverloadedLabels@, a request can be written as a label: @sendMsg surface #commit@ is
@@ -73,15 +81,29 @@ emitMsg i m = applyOutgoing i m `catchW` \(e :: ProtocolError) -> throwIO $ Inva
 receiveMsg :: (Object o, KnownPerspective p) => o -> Incoming p (IfaceOf o) -> Wayland p Outbox
 receiveMsg = applyIncoming
 
--- | Get the object with an ID.
+-- | Get the object with an ID. An ID kept from earlier may name a newer object by now: keep an t'ObjRef' instead.
 getInterface :: (Object o) => TObjectID (IfaceOf o) -> Wayland p (Maybe o)
-getInterface (TObjectID oid) = do
-  env <- getConnectionEnv
-  (proxyInterface <=< Map.lookup oid) <$> readTVarIO env.objects
+getInterface oid = getConnectionEnv >>= atomically . flip getInterfaceSTM oid
 
 -- | `getInterface` inside a transaction, given the connection the object belongs to.
 getInterfaceSTM :: (Object o) => ConnectionEnv p -> TObjectID (IfaceOf o) -> STM (Maybe o)
-getInterfaceSTM env (TObjectID oid) = (proxyInterface <=< Map.lookup oid) <$> readTVar env.objects
+getInterfaceSTM env oid = fmap snd <$> lookupObject env oid
+
+-- | The object a reference refers to. `Nothing` once it is destroyed, even if a new object has its ID.
+readObjRef :: (Object o) => ObjRef (IfaceOf o) -> Wayland p (Maybe o)
+readObjRef ref = getConnectionEnv >>= atomically . flip readObjRefSTM ref
+
+-- | `readObjRef` inside a transaction, given the connection the object belongs to.
+readObjRefSTM :: (Object o) => ConnectionEnv p -> ObjRef (IfaceOf o) -> STM (Maybe o)
+readObjRefSTM env ref = current <$> lookupObject env ref.refID
+  where
+    current = \case
+      Just (generation, o) | generation == ref.generation -> Just o
+      _ -> Nothing
+
+-- | The object with an ID, if it has the interface the ID says, and its generation.
+lookupObject :: (Object o) => ConnectionEnv p -> TObjectID (IfaceOf o) -> STM (Maybe (Word64, o))
+lookupObject env (TObjectID oid) = (traverse proxyInterface <=< Map.lookup oid) <$> readTVar env.objects
 
 -- | Cast provided interface into proxied type.
 proxyInterface :: forall i. (Typeable i) => SomeObject -> Maybe i
