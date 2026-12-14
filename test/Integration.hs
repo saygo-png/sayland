@@ -133,7 +133,7 @@ closesPoolFdOnDisconnect = withSession $ \s -> withSharedMemory [1 .. 64] $ \fd 
   (compositorFd, file) <- compositorPoolFd s pool
   ClientEnv client <- ask
   liftIO $ closeConnection client
-  atomically $ readTVar s.compositor.clients >>= check . Map.null
+  -- Not waiting for the compositor to drop the client from its map: reading the map would hide a leak through it.
   liftIO $ afterGC "the compositor did not close the pool's fd" (fdClosed compositorFd file)
 
 -- | The compositor's copy of a pool's fd, and the file it is open on.
