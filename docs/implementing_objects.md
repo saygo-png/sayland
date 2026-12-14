@@ -8,24 +8,27 @@ messages. The object is a record of your own, named in CamelCase, like `WpFifoMa
 Here is an example object:
 
 ```hs
-newtype WpFifoManagerV1 = WpFifoManagerV1 {wlid :: TObjectID Wp_fifo_manager_v1}
+newtype WpFifoManagerV1 = WpFifoManagerV1 {ref :: ObjRef Wp_fifo_manager_v1}
 
 instance Object WpFifoManagerV1 where
   type IfaceOf WpFifoManagerV1 = Wp_fifo_manager_v1
-  onRequest manager msg@Request_wp_fifo_manager_v1_destroy = do
+  onRequest manager msg@Request_wp_fifo_manager_v1_destroy =
+    forwardAndDrop manager msg
+  onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surface) = do
+    void . registerObject msg fifoId $ \ref -> WpFifoV1{ref, fifoSurface = surface}
     forwardMessage manager msg
-    dropObject manager.wlid
-  onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surfaceId) = do
-    getInterface surfaceId >>= \case
-      Just _ -> do
-        registerObject msg WpFifoV1{wlid = fifoId, fifoSurface = surfaceId}
-        forwardMessage manager msg
-      Nothing -> protocolErrorG Err_invalid_object $ "wp_fifo_manager_v1.get_fifo: surface `" <> fromString (show surfaceId) <> "` does not exist"
 
   onEvent _ = \case {}
 ```
 
-IDs always name the interface, as in `TObjectID Wl_surface`, and `getInterface` gives you the object behind one.
+Every object has a `ref`, an `ObjRef` to itself. Object arguments of messages are `ObjRef`s too, as in
+`ObjRef Wl_surface`, and `readObjRef` gives you the object behind one. Unlike a bare ID, a reference never finds a
+later object that was given the same ID: once its object is destroyed, `readObjRef` gives `Nothing`, and a message to
+or naming it is not sent: `sendMsg` throws `DestroyedObject`. A compositor rejects a request naming an object that
+does not exist when it reads it, so a handler does not need to check that its object arguments exist.
+
+`registerObject` takes the ID of a new object and a function building the object from its reference.
+`dropObject` removes an object, for the message destroying it; `forwardAndDrop` forwards that message too.
 
 Objects have two methods on them; `onRequest` and `onEvent`. The first runs on requests, the other on events.
 Requests and events are collectively called messages.

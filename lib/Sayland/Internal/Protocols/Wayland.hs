@@ -13,6 +13,7 @@ import Control.Monad
 import Control.Monad.IO.Class
 import Data.Bifunctor (bimap)
 import Data.Bool
+import Data.Coerce (coerce)
 import Data.Dynamic (Dynamic, fromDynamic, toDyn)
 import Data.Foldable
 import Data.Function
@@ -39,9 +40,10 @@ import Sayland.Internal.Protocols.Wayland.Generated
 import Sayland.Wire
 import System.Posix (closeFd, setFdSize)
 
--- | Constant representing the t'Wl_display' ID which is always 1 in Wayland.
-wlDisplayId :: TObjectID Wl_display
-wlDisplayId = TObjectID . FromClient $ mkObjectID @Client @1
+-- | Reference to the t'Wl_display', whose ID is always 1 in Wayland. It is the first object registered, so it has the
+-- generation after `deadGeneration`.
+wlDisplayId :: ObjRef Wl_display
+wlDisplayId = ObjRef (TObjectID . FromClient $ mkObjectID @Client @1) (deadGeneration + 1)
 
 -- | Get the t'Wl_display' object which always exists during a connection.
 getWlDisplay :: Wayland p WlDisplay
@@ -66,23 +68,23 @@ data Rectangle = Rectangle
 --
 -- Other protocols add to a content update through `cuConstraints` and `cuOnApply`.
 data ContentUpdate = ContentUpdate
-  { cuSurface :: Maybe (TObjectID Wl_surface)
+  { cuSurface :: Maybe (ObjRef Wl_surface)
   , cuBuffer :: Maybe (Maybe WlBuffer)
   , cuOffset :: Maybe (Int32, Int32)
   , cuDamage :: [Rectangle]
   , cuDamageBuffer :: [Rectangle]
-  , cuFrameCallbacks :: [TObjectID Wl_callback]
-  , cuOpaqueRegion :: Maybe (Maybe (TObjectID Wl_region))
-  , cuInputRegion :: Maybe (Maybe (TObjectID Wl_region))
+  , cuFrameCallbacks :: [ObjRef Wl_callback]
+  , cuOpaqueRegion :: Maybe (Maybe (ObjRef Wl_region))
+  , cuInputRegion :: Maybe (Maybe (ObjRef Wl_region))
   , cuBufferScale :: Maybe Int32
   , cuBufferTransform :: Maybe Enum_wl_output_transform
-  , cuBufferRelease :: Maybe (TObjectID Wl_callback)
+  , cuBufferRelease :: Maybe (ObjRef Wl_callback)
   , cuSubsurfaces :: Maybe SubsurfaceStack
   , cuConstraints :: [Constraint]
   -- ^ Conditions which must be @True@ before the compositor applies the update.
   , cuOnApply :: [STM ()]
   -- ^ Extra STM actions to perform when applying the update.
-  , cuSyncUpdates :: Map (TObjectID Wl_surface) SyncContentUpdate
+  , cuSyncUpdates :: Map (ObjRef Wl_surface) SyncContentUpdate
   -- ^ Content updates of child surfaces this update depends on.
   }
 
@@ -171,30 +173,30 @@ data SurfaceRole where SurfaceRole :: (Typeable a) => a -> SurfaceRole
 -- Objects {{{
 
 -- | The object implementing t'Wl_display'.
-newtype WlDisplay = WlDisplay {wlid :: TObjectID Wl_display}
+newtype WlDisplay = WlDisplay {ref :: ObjRef Wl_display}
 
 -- | The object implementing t'Wl_registry'.
-newtype WlRegistry = WlRegistry {wlid :: TObjectID Wl_registry}
+newtype WlRegistry = WlRegistry {ref :: ObjRef Wl_registry}
 
 -- | The object implementing t'Wl_callback'.
-data WlCallback = WlCallback {wlid :: TObjectID Wl_callback, done :: TVar Bool}
+data WlCallback = WlCallback {ref :: ObjRef Wl_callback, done :: TVar Bool}
 
 -- | The object implementing t'Wl_compositor'.
-newtype WlCompositor = WlCompositor {wlid :: TObjectID Wl_compositor}
+newtype WlCompositor = WlCompositor {ref :: ObjRef Wl_compositor}
 
 -- | A mapping of a shm pool's file. It is unmapped once nothing holds it.
 data ShmMapping = ShmMapping {ptr :: ForeignPtr (), size :: Int32}
 
 -- | The object implementing t'Wl_shm_pool'.
 data WlShmPool = WlShmPool
-  { wlid :: TObjectID Wl_shm_pool
+  { ref :: ObjRef Wl_shm_pool
   , fd :: Fd
   -- ^ On the compositor, closed once `mapping` is garbage collected.
   , mapping :: IORef ShmMapping
   }
 
 -- | The object implementing t'Wl_shm'.
-data WlShm = WlShm {wlid :: TObjectID Wl_shm, formats :: IORef [Enum_wl_shm_format]}
+data WlShm = WlShm {ref :: ObjRef Wl_shm, formats :: IORef [Enum_wl_shm_format]}
 
 -- | What holds the contents of a t'Wl_buffer', like shared memory or a dmabuf.
 data Buffer where Buffer :: (Typeable a) => a -> Buffer
@@ -204,7 +206,7 @@ data ShmBuffer = ShmBuffer {offset :: Int32, stride :: Int32, mapping :: ShmMapp
 
 -- | The object implementing t'Wl_buffer'.
 data WlBuffer = WlBuffer
-  { wlid :: TObjectID Wl_buffer
+  { ref :: ObjRef Wl_buffer
   , buffer :: Buffer
   , width :: Int32
   , height :: Int32
@@ -223,10 +225,10 @@ type Mimetype = WlText
 
 -- | The object implementing t'Wl_data_offer'.
 data WlDataOffer = WlDataOffer
-  { wlid :: TObjectID Wl_data_offer
+  { ref :: ObjRef Wl_data_offer
   , acceptedMimetypes :: IORef [WlString]
   , offeredMimetypes :: IORef [Mimetype]
-  , offer_data_device :: TObjectID Wl_data_device
+  , offer_data_device :: ObjRef Wl_data_device
   , offerSourceActions :: IORef Enum_wl_data_device_manager_dnd_action
   , offerActions :: IORef Enum_wl_data_device_manager_dnd_action
   , offerPreferredAction :: IORef Enum_wl_data_device_manager_dnd_action
@@ -235,7 +237,7 @@ data WlDataOffer = WlDataOffer
 
 -- | The object implementing t'Wl_data_source'.
 data WlDataSource = WlDataSource
-  { wlid :: TObjectID Wl_data_source
+  { ref :: ObjRef Wl_data_source
   , sourceOfferedMimetypes :: IORef [Mimetype]
   , sourceActions :: IORef Enum_wl_data_device_manager_dnd_action
   , sourceSelectedAction :: IORef Enum_wl_data_device_manager_dnd_action
@@ -256,37 +258,37 @@ noDndAction =
 
 -- | A drag-and-drop session, started with @wl_data_device.start_drag@.
 data Dnd = Dnd
-  { source :: Maybe (TObjectID Wl_data_source)
+  { source :: Maybe (ObjRef Wl_data_source)
   -- ^ If source is Nothing, Dnd is performed only within the same client.
-  , origin :: TObjectID Wl_surface
-  , icon :: Maybe (TObjectID Wl_surface)
+  , origin :: ObjRef Wl_surface
+  , icon :: Maybe (ObjRef Wl_surface)
   , grabSerial :: Word32
   }
 
 -- | A drag-and-drop session as the client it enters sees it, from @wl_data_device.enter@ until leave or drop.
 data DndClient = DndClient
-  { target :: TObjectID Wl_surface
+  { target :: ObjRef Wl_surface
   , dndPosition :: (WlFixed, WlFixed)
-  , offer :: Maybe (TObjectID Wl_data_offer)
+  , offer :: Maybe (ObjRef Wl_data_offer)
   , enterSerial :: Word32
   }
 
 -- | The selection set with @wl_data_device.set_selection@.
 data Selection = Selection
-  { source :: Maybe (TObjectID Wl_data_source)
+  { source :: Maybe (ObjRef Wl_data_source)
   , eventSerial :: Word32
   }
 
 -- | The selection as a client sees it, from @wl_data_device.selection@.
 newtype SelectionClient = SelectionClient
-  { offer :: Maybe (TObjectID Wl_data_offer)
+  { offer :: Maybe (ObjRef Wl_data_offer)
   }
 
 -- | The object implementing t'Wl_data_device'.
 data WlDataDevice = WlDataDevice
-  { wlid :: TObjectID Wl_data_device
-  , sources :: IORef [TObjectID Wl_data_source]
-  , offers :: IORef [TObjectID Wl_data_offer]
+  { ref :: ObjRef Wl_data_device
+  , sources :: IORef [ObjRef Wl_data_source]
+  , offers :: IORef [ObjRef Wl_data_offer]
   , dnd :: TVar (Maybe Dnd)
   -- ^ a Drag and Drop session
   , dndClient :: TVar (Maybe DndClient)
@@ -294,25 +296,25 @@ data WlDataDevice = WlDataDevice
   , selection :: TVar (Maybe Selection)
   -- ^ selection session
   , selectionClient :: TVar (Maybe SelectionClient)
-  , seat :: TObjectID Wl_seat
+  , seat :: ObjRef Wl_seat
   }
 
 -- | The object implementing t'Wl_data_device_manager'.
-newtype WlDataDeviceManager = WlDataDeviceManager {wlid :: TObjectID Wl_data_device_manager}
+newtype WlDataDeviceManager = WlDataDeviceManager {ref :: ObjRef Wl_data_device_manager}
 
 -- | The object implementing t'Wl_shell'.
-newtype WlShell = WlShell {wlid :: TObjectID Wl_shell}
+newtype WlShell = WlShell {ref :: ObjRef Wl_shell}
 
 -- | The object implementing t'Wl_shell_surface'.
-newtype WlShellSurface = WlShellSurface {wlid :: TObjectID Wl_shell_surface}
+newtype WlShellSurface = WlShellSurface {ref :: ObjRef Wl_shell_surface}
 
 -- | The object implementing t'Wl_region'.
-data WlRegion = WlRegion {wlid :: TObjectID Wl_region, included :: IORef [Rectangle], excluded :: IORef [Rectangle]}
+data WlRegion = WlRegion {ref :: ObjRef Wl_region, included :: IORef [Rectangle], excluded :: IORef [Rectangle]}
 
 -- | The stacking order of a surface's subsurfaces: those below the surface and those above it.
 data SubsurfaceStack = SubsurfaceStack
-  { above :: Seq (TObjectID Wl_surface)
-  , below :: Seq (TObjectID Wl_surface)
+  { above :: Seq (ObjRef Wl_surface)
+  , below :: Seq (ObjRef Wl_surface)
   }
   deriving stock (Eq, Ord)
 
@@ -327,20 +329,20 @@ data SurfaceState = SurfaceState
   -- ^ The damage of the last applied commit, in surface coordinates.
   , sDamageBuffer :: ![Rectangle]
   -- ^ The damage of the last applied commit, in buffer coordinates.
-  , sCallbacks :: ![TObjectID Wl_callback]
+  , sCallbacks :: ![ObjRef Wl_callback]
   -- ^ Frame callbacks that were committed and are not done yet.
-  , sOpaqueRegion :: !(Maybe (TObjectID Wl_region))
-  , sInputRegion :: !(Maybe (TObjectID Wl_region))
+  , sOpaqueRegion :: !(Maybe (ObjRef Wl_region))
+  , sInputRegion :: !(Maybe (ObjRef Wl_region))
   , sBufferScale :: !Int
   , sBufferTransform :: !Enum_wl_output_transform
   , sSubsurfaces :: !SubsurfaceStack
-  , sBufferRelease :: !(Maybe (TObjectID Wl_callback))
+  , sBufferRelease :: !(Maybe (ObjRef Wl_callback))
   -- ^ The release callback of `sBuffer`, from @wl_surface.get_release@.
   }
 
 -- | The object implementing t'Wl_surface'.
 data WlSurface = WlSurface
-  { wlid :: TObjectID Wl_surface
+  { ref :: ObjRef Wl_surface
   , pendingState :: IORef ContentUpdate
   , role :: IORef SurfaceRole
   , state :: TVar SurfaceState
@@ -348,29 +350,29 @@ data WlSurface = WlSurface
   -- ^ Queue of content updates to be applied, oldest first.
   , extensions :: TVar (Map TypeRep Dynamic)
   -- ^ Field for state added in by other protocols. See `surfaceExtension`.
-  , outputs :: IORef [TObjectID Wl_output]
+  , outputs :: IORef [ObjRef Wl_output]
   }
 
 -- | The object implementing t'Wl_subsurface'.
 data WlSubsurface = WlSubsurface
-  { wlid :: TObjectID Wl_subsurface
-  , surface :: TObjectID Wl_surface
-  , parent :: TObjectID Wl_surface
+  { ref :: ObjRef Wl_subsurface
+  , surface :: ObjRef Wl_surface
+  , parent :: ObjRef Wl_surface
   , position :: IORef (Int32, Int32)
   , synchronized :: IORef Bool
   }
 
 -- | The object implementing t'Wl_seat'.
-newtype WlSeat = WlSeat {wlid :: TObjectID Wl_seat}
+newtype WlSeat = WlSeat {ref :: ObjRef Wl_seat}
 
 -- | The object implementing t'Wl_pointer'.
-newtype WlPointer = WlPointer {wlid :: TObjectID Wl_pointer}
+newtype WlPointer = WlPointer {ref :: ObjRef Wl_pointer}
 
 -- | The object implementing t'Wl_keyboard'.
-newtype WlKeyboard = WlKeyboard {wlid :: TObjectID Wl_keyboard}
+newtype WlKeyboard = WlKeyboard {ref :: ObjRef Wl_keyboard}
 
 -- | The object implementing t'Wl_touch'.
-newtype WlTouch = WlTouch {wlid :: TObjectID Wl_touch}
+newtype WlTouch = WlTouch {ref :: ObjRef Wl_touch}
 
 -- | A @wl_output.geometry@ event: the output's position, physical size, subpixel layout, make, model and transform.
 data OutputGeometry = OutputGeometry {outputPosition :: (Int32, Int32), outputSize :: (Int32, Int32), subpixel :: Enum_wl_output_subpixel, make :: WlText, model :: WlText, outputTransform :: Enum_wl_output_transform}
@@ -389,7 +391,7 @@ data OutputUpdate = OutputUpdate
 
 -- | The object implementing t'Wl_output'.
 data WlOutput = WlOutput
-  { wlid :: TObjectID Wl_output
+  { ref :: ObjRef Wl_output
   , outputGeometry :: IORef OutputGeometry
   , outputMode :: IORef OutputMode
   , outputScale :: IORef Int32
@@ -399,26 +401,41 @@ data WlOutput = WlOutput
   }
 
 -- | The object implementing t'Wl_subcompositor'.
-newtype WlSubcompositor = WlSubcompositor {wlid :: TObjectID Wl_subcompositor}
+newtype WlSubcompositor = WlSubcompositor {ref :: ObjRef Wl_subcompositor}
 
 -- | The object implementing t'Wl_fixes'.
-newtype WlFixes = WlFixes {wlid :: TObjectID Wl_fixes}
+newtype WlFixes = WlFixes {ref :: ObjRef Wl_fixes}
 
 --- }}}
 
--- | Enter an object the message creates in this side's object map. An ID that is still in use is a protocol violation,
--- and so is an ID from the peer that skips ahead of the next one it may use, as libwayland enforces.
-registerObject :: (Message m, Object i) => m -> i -> Wayland p ()
-registerObject msg obj = registerSomeObject msg (toObjectID obj.wlid) (SomeObject obj)
+-- | Enter an object a message creates in this side's object map, built around the reference to it, and give it.
+-- An ID that is still in use is a protocol violation, and so is an ID from the peer that skips ahead of the next one it
+-- may use, as libwayland enforces.
+registerObject :: (Message m, Object o) => m -> TObjectID (IfaceOf o) -> (ObjRef (IfaceOf o) -> o) -> Wayland p o
+registerObject msg oid build = do
+  ref <- newRef oid
+  let obj = build ref
+  obj <$ registerSomeObject msg ref (SomeObject obj)
 
--- | `registerObject` for an object of any interface.
-registerSomeObject :: (Message m) => m -> AnyObjectID -> SomeObject -> Wayland p ()
-registerSomeObject msg oid obj = do
+-- | A reference with a generation no object had, for an object about to be registered with `registerSomeObject`.
+newRef :: TObjectID a -> Wayland p (ObjRef a)
+newRef oid = do
   env <- getConnectionEnv
+  atomically $ do
+    generation <- readTVar env.generations
+    -- Forced, so the counter doesn't become a chain of additions.
+    writeTVar env.generations $! generation + 1
+    pure $ ObjRef oid generation
+
+-- | `registerObject` for an object of any interface, built around a reference from `newRef`.
+registerSomeObject :: (Message m) => m -> ObjRef a -> SomeObject -> Wayland p ()
+registerSomeObject msg ref obj = do
+  env <- getConnectionEnv
+  let oid = toObjectID ref
   checkPeerIDOrder msg oid
   inserted <- atomically $ do
     m <- readTVar env.objects
-    if Map.member oid m then pure False else True <$ writeTVar env.objects (Map.insert oid obj m)
+    if Map.member oid m then pure False else True <$ writeTVar env.objects (Map.insert oid (ref.generation, obj) m)
   unless inserted
     . protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object
     . wlTextLossy
@@ -444,33 +461,26 @@ checkPeerIDOrder msg oid = do
       . wlTextLossy
       $ "new object ID " <> T.show n <> " skips ahead of the next one the peer may use"
 
--- | Remove an object from the objects map, for the message that destroys it.
--- On a server, for an object the client created, this also puts a @delete_id@ for it in an t`Outbox`.
--- A client keeps a t'Zombie' of an object it created, until the server's @delete_id@ for it.
-dropObject :: (Message m) => m -> TObjectID a -> Wayland p Outbox
-dropObject msg oid@(TObjectID i) = do
+-- | Remove an object, for the message that destroys it. It is removed once that message is queued (see
+-- `sendOutbox`), so no new object gets its ID before then. Throws t'DestroyedObject' if it is already gone.
+-- On a server, for an object the client created, this also puts a @delete_id@ for it in the t`Outbox`.
+dropObject :: ObjRef a -> Wayland p Outbox
+dropObject ref = do
   env <- getConnectionEnv
   me <- getPerspective
-  removed <- atomically $ do
-    dropped <- stateTVar env.objects $ \objects -> (Map.lookup i objects, Map.delete i objects)
-    for_ dropped $ \(SomeObject (_ :: o)) ->
-      -- The server sends @delete_id@ only for the objects the client created, so only those get a zombie, as in libwayland.
-      when (me == Client && allocatedBy i == Client) . modifyTVar' env.zombies . Map.insert i $ Zombie (Proxy @(IfaceOf o))
-    pure $ isJust dropped
-  unless removed $ protocolViolation Unrecoverable msg oid Err_invalid_object [wl|object already destroyed|]
+  current <- atomically $ isCurrent env ref
+  unless current . throwIO . DestroyedObject $ toObjectID ref
   -- @delete_id@ tells the client it may reuse the ID of an object it created. The server's own IDs aren't the client's
   -- to reuse, and libwayland clients log an error for a @delete_id@ of one.
-  onServer . pure $
-    if allocatedBy i == Client
-      then outgoingMessage (Event_wl_display_delete_id $ fromAnyObjectID i) wlDisplayId
-      else mempty
+  let deleteId = outgoingMessage (Event_wl_display_delete_id . fromAnyObjectID $ toObjectID ref) wlDisplayId
+  pure . (Outbox [Dropped $ coerce ref] <>) $ if me == Server && allocatedBy (toObjectID ref) == Client then deleteId else mempty
 
 -- | `forwardMessage` followed by `dropObject`, the results put in an t`Outbox`.
 -- Most destructor handlers can be implemented in one line by just calling this.
 forwardAndDrop :: (Object o, Message m) => o -> m -> Wayland p Outbox
 forwardAndDrop obj msg = do
   forwarded <- forwardMessage obj msg
-  dropped <- dropObject msg obj.wlid
+  dropped <- dropObject obj.ref
   pure $ forwarded <> dropped
 
 -- | @mmap@ a shm pool's fd, read/write and shared.
@@ -495,10 +505,10 @@ synchronizedParent surface = do
   SurfaceRole role <- readIORef surface.role
   case cast role of
     Nothing -> pure Nothing
-    Just (subsurfaceId :: TObjectID Wl_subsurface) ->
-      getInterface subsurfaceId >>= \case
+    Just (subsurfaceRef :: ObjRef Wl_subsurface) ->
+      readObjRef subsurfaceRef >>= \case
         Nothing -> pure Nothing
-        Just subsurface -> readIORef subsurface.synchronized >>= bool (pure Nothing) (getInterface subsurface.parent)
+        Just subsurface -> readIORef subsurface.synchronized >>= bool (pure Nothing) (readObjRef subsurface.parent)
 
 -- | Apply content updates waiting in a surface queue if the constraints hold.
 flushContentUpdates :: ConnectionEnv p -> WlSurface -> STM ()
@@ -548,25 +558,23 @@ lastCommittedStack surface = do
   fromMaybe current latestUpdate & pure
 
 -- | Take the frame callbacks of a surface's state.
-takeFrameCallbacks :: WlSurface -> STM [TObjectID Wl_callback]
+takeFrameCallbacks :: WlSurface -> STM [ObjRef Wl_callback]
 takeFrameCallbacks surface = stateTVar surface.state $ \s -> (s.sCallbacks, s{sCallbacks = []})
 
 -- | Apply a committed content update to the current state of its surface, then the sync content updates it depends on.
 -- All in one transaction, so the surface and its subsurfaces change together.
 applyContentUpdate :: ConnectionEnv p -> WlSurface -> ContentUpdate -> STM ()
 applyContentUpdate env surface cu = do
-  objects <- readTVar env.objects
-  -- A frame callback is dropped once it is done, so the ones still in the object map are not done yet.
-  let notDone cbs =
-        let kept = filter (\cb -> Map.member (toObjectID cb) objects) cbs
-         in length kept `seq` kept -- TODO: We shouldn't be using a List for this.
+  -- A frame callback is dropped once it is done, so the ones a reference still finds are not done yet.
+  -- TODO: We shouldn't be using a List for this.
+  notDone <- filterM (fmap isJust . readObjRefSTM env) . (.sCallbacks) =<< readTVar surface.state
   modifyTVar' surface.state $ \s ->
     s
       { sBuffer = fromMaybe s.sBuffer cu.cuBuffer
       , sBufferOffset = maybe (0, 0) (bimap fromIntegral fromIntegral) cu.cuOffset
       , sDamage = cu.cuDamage
       , sDamageBuffer = cu.cuDamageBuffer
-      , sCallbacks = cu.cuFrameCallbacks <> notDone s.sCallbacks
+      , sCallbacks = cu.cuFrameCallbacks <> notDone
       , sOpaqueRegion = fromMaybe s.sOpaqueRegion cu.cuOpaqueRegion
       , sInputRegion = fromMaybe s.sInputRegion cu.cuInputRegion
       , sBufferScale = maybe s.sBufferScale fromIntegral cu.cuBufferScale
@@ -575,8 +583,8 @@ applyContentUpdate env surface cu = do
       , sBufferRelease = if isJust cu.cuBuffer then cu.cuBufferRelease else cu.cuBufferRelease <|> s.sBufferRelease
       }
   sequence_ cu.cuOnApply
-  for_ (Map.toList cu.cuSyncUpdates) $ \(childId, SyncContentUpdate child) ->
-    getInterfaceSTM env childId >>= traverse_ (\subsurface -> applyContentUpdate env subsurface child)
+  for_ (Map.toList cu.cuSyncUpdates) $ \(childRef, SyncContentUpdate child) ->
+    readObjRefSTM env childRef >>= traverse_ (\subsurface -> applyContentUpdate env subsurface child)
 
 -- Interface Implementations {{{
 -- WlDisplay {{{
@@ -585,7 +593,11 @@ instance Object WlDisplay where
   onEvent obj msg@(Event_wl_display_delete_id dId) = do
     env <- getConnectionEnv
     case mkWlObjectID dId of
-      Just oid -> atomically $ modifyTVar' env.objects (Map.delete oid) >> modifyTVar' env.zombies (Map.delete oid)
+      Just oid -> atomically $ do
+        modifyTVar' env.objects (Map.delete oid)
+        zombie <- stateTVar env.zombies $ \zombies -> (Map.member oid zombies, Map.delete oid zombies)
+        -- The server is done with an object the client destroyed, so the client may give its ID to a new one.
+        when zombie $ modifyTVar' env.freeIDs (oid :)
       Nothing -> protocolViolation Recoverable msg obj Err_invalid_object [wl|delete_id for the null object|]
     forwardMessage obj msg
   onEvent obj msg@(Event_wl_display_error objectId code message) = do
@@ -594,14 +606,13 @@ instance Object WlDisplay where
     onClient err
     forwardMessage obj msg
   onRequest obj msg@(Request_wl_display_sync callbackId) = do
-    callbackObj <- WlCallback callbackId <$> newTVarIO False
-    registerObject msg callbackObj
+    doneVar <- newTVarIO False
+    callbackObj <- registerObject msg callbackId $ \ref -> WlCallback{ref, done = doneVar}
     done <- onServer . emitMsg callbackObj $ Event_wl_callback_done 0
     forwarded <- forwardMessage obj msg
     pure $ done <> forwarded
   onRequest obj msg@(Request_wl_display_get_registry registryId) = do
-    let registryObj = WlRegistry registryId
-    registerObject msg registryObj
+    registryObj <- registerObject msg registryId WlRegistry
     let advertise = do
           env <- getConnectionEnv
           let entries = zip [0 ..] $ Map.toList env.interfaceTable
@@ -615,7 +626,7 @@ instance Object WlDisplay where
 instance Object WlCallback where
   type IfaceOf WlCallback = Wl_callback
   onEvent obj msg@(Event_wl_callback_done _) = do
-    dropped <- dropObject msg obj.wlid
+    dropped <- dropObject obj.ref
     atomically $ writeTVar obj.done True
     (<> dropped) <$> forwardMessage obj msg
   onRequest _ = \case {}
@@ -653,7 +664,8 @@ instance Object WlRegistry where
     entry <- Map.lookup iface env.interfaceTable & whenNothing $ do
       protocolViolation Unrecoverable msg wlDisplayId Err_invalid_method [wl|wl_registry: bind to an unsupported interface|]
 
-    registerSomeObject msg (FromClient newId) =<< liftIO (entry.construct $ FromClient newId)
+    ref <- newRef . TObjectID $ FromClient newId
+    registerSomeObject msg ref =<< liftIO (entry.construct $ coerce ref)
     forwardMessage obj msg
 
 -- }}}
@@ -663,8 +675,8 @@ instance Global WlCompositor
 
 instance Object WlCompositor where
   type IfaceOf WlCompositor = Wl_compositor
-  onRequest obj msg@(Request_wl_compositor_create_surface wlid) = do
-    wl_surface <- do
+  onRequest obj msg@(Request_wl_compositor_create_surface surfaceId) = do
+    build <- do
       role <- newIORef $ SurfaceRole ()
       pendingState <- newIORef mempty
       outputs <- newIORef []
@@ -685,15 +697,13 @@ instance Object WlCompositor where
             , sSubsurfaces = SubsurfaceStack{above = Seq.empty, below = Seq.empty}
             , sBufferRelease = Nothing
             }
-      pure WlSurface{..}
-    registerObject msg wl_surface
+      pure $ \ref -> WlSurface{..}
+    void $ registerObject msg surfaceId build
     forwardMessage obj msg
-  onRequest obj msg@(Request_wl_compositor_create_region wlid) = do
-    wl_regionObj <- do
-      included <- newIORef []
-      excluded <- newIORef []
-      pure WlRegion{..}
-    registerObject msg wl_regionObj
+  onRequest obj msg@(Request_wl_compositor_create_region regionId) = do
+    included <- newIORef []
+    excluded <- newIORef []
+    void . registerObject msg regionId $ \ref -> WlRegion{..}
     forwardMessage obj msg
   onRequest obj msg@Request_wl_compositor_release =
     forwardAndDrop obj msg
@@ -720,10 +730,9 @@ instance Object WlShmPool where
       . wlTextLossy
       $ "invalid buffer: offset " <> T.show offset <> ", " <> T.show width <> "x" <> T.show height <> ", stride " <> T.show stride <> " in a pool of " <> T.show mapping.size <> " bytes"
     identity <- liftIO newUnique
-    registerObject
-      msg
+    void . registerObject msg bufId $ \ref ->
       WlBuffer
-        { wlid = bufId
+        { ref
         , width
         , height
         , buffer = Buffer ShmBuffer{mapping, offset, stride, format}
@@ -759,7 +768,7 @@ instance Object WlShm where
     mapping <- newIORef =<< mapShmPoolOr msg shm closeSentFd fd size
     -- On the client the fd belongs to the application.
     onServer . void . liftIO . mkWeakIORef mapping $ closeFd fd
-    registerObject msg WlShmPool{wlid = poolId, fd, mapping}
+    void . registerObject msg poolId $ \ref -> WlShmPool{ref, fd, mapping}
     forwardMessage shm msg
   onRequest shm msg@Request_wl_shm_release =
     forwardAndDrop shm msg
@@ -813,16 +822,16 @@ instance Object WlDataOffer where
 -- WlDataSource {{{
 
 -- | Hand a data source over to sayland, which destroys it once the compositor is done with it.
-handSourceOver :: Maybe (TObjectID Wl_data_source) -> Wayland Client ()
-handSourceOver = traverse_ $ getInterface >=> traverse_ (\source -> atomically $ writeTVar source.ownedByCompositor True)
+handSourceOver :: Maybe (ObjRef Wl_data_source) -> Wayland Client ()
+handSourceOver = traverse_ $ readObjRef >=> traverse_ (\source -> atomically $ writeTVar source.ownedByCompositor True)
 
--- | Destroy a source the client handed over, now that the compositor is done with it (the given event). Sayland owns
--- it, so this is the source's only destroy.
-destroyHandedOver :: (Message m) => m -> WlDataSource -> Wayland Client Outbox
-destroyHandedOver msg source = do
+-- | Destroy a source the client handed over, now that the compositor is done with it. Sayland owns it, so this is the
+-- source's only destroy.
+destroyHandedOver :: WlDataSource -> Wayland Client Outbox
+destroyHandedOver source = do
   handed <- readTVarIO source.ownedByCompositor
   if handed
-    then (outgoingMessage Request_wl_data_source_destroy source.wlid <>) <$> dropObject msg source.wlid
+    then (outgoingMessage Request_wl_data_source_destroy source.ref <>) <$> dropObject source.ref
     else pure mempty
 
 instance Object WlDataSource where
@@ -837,7 +846,7 @@ instance Object WlDataSource where
         protocolViolation
           Unrecoverable
           msg
-          source.wlid
+          source.ref
           Enum_wl_data_source_error_invalid_source
           [wl|the source was handed over with set_selection or start_drag: sayland destroys it once it is cancelled|]
     forwardAndDrop source msg
@@ -853,13 +862,13 @@ instance Object WlDataSource where
     forwardMessage source msg
   onEvent source msg@Event_wl_data_source_cancelled = do
     forwarded <- forwardMessage source msg
-    destroy <- onClient $ destroyHandedOver msg source
+    destroy <- onClient $ destroyHandedOver source
     pure $ forwarded <> destroy
   onEvent source msg@Event_wl_data_source_dnd_drop_performed =
     forwardMessage source msg
   onEvent source msg@Event_wl_data_source_dnd_finished = do
     forwarded <- forwardMessage source msg
-    destroy <- onClient $ destroyHandedOver msg source
+    destroy <- onClient $ destroyHandedOver source
     pure $ forwarded <> destroy
   onEvent source msg@(Event_wl_data_source_action action) = do
     atomicWriteIORef source.sourceSelectedAction action
@@ -877,7 +886,7 @@ instance Object WlDataDevice where
       unless started $ error "tried starting drag while during one"
       handSourceOver source
     onServer $ do
-      maybe (pure Nothing) getInterface icon >>= \case
+      maybe (pure Nothing) readObjRef icon >>= \case
         Nothing -> atomically . writeTVar device.dnd $ Just dnd
         Just x -> do
           SurfaceRole role <- readIORef x.role
@@ -901,7 +910,7 @@ instance Object WlDataDevice where
     offerActions <- newIORef noDndAction
     selectedAction <- newIORef noDndAction
     offerPreferredAction <- newIORef noDndAction
-    registerObject msg WlDataOffer{wlid = offerId, offer_data_device = device.wlid, ..}
+    void . registerObject msg offerId $ \ref -> WlDataOffer{ref, offer_data_device = device.ref, ..}
     forwardMessage device msg
   onEvent device msg@(Event_wl_data_device_enter enterSerial target x y offer) = do
     atomically . writeTVar device.dndClient $ Just DndClient{target, dndPosition = (x, y), offer, enterSerial}
@@ -935,7 +944,7 @@ instance Object WlDataDeviceManager where
     sourceSelectedAction <- newIORef noDndAction
     sourceTargetMimetype <- newIORef Nothing
     ownedByCompositor <- newTVarIO False
-    registerObject msg WlDataSource{wlid = sourceId, ..}
+    void . registerObject msg sourceId $ \ref -> WlDataSource{..}
     forwardMessage mgr msg
   onRequest mgr msg@(Request_wl_data_device_manager_get_data_device deviceId seat) = do
     sources <- newIORef []
@@ -944,7 +953,7 @@ instance Object WlDataDeviceManager where
     dndClient <- newTVarIO Nothing
     selection <- newTVarIO Nothing
     selectionClient <- newTVarIO Nothing
-    registerObject msg WlDataDevice{wlid = deviceId, ..}
+    void . registerObject msg deviceId $ \ref -> WlDataDevice{..}
     forwardMessage mgr msg
   onRequest mgr msg@Request_wl_data_device_manager_release =
     forwardAndDrop mgr msg
@@ -973,7 +982,7 @@ instance Object WlSurface where
   onRequest surface msg@Request_wl_surface_destroy{} =
     forwardAndDrop surface msg
   onRequest surface msg@(Request_wl_surface_attach bufferId x y) = do
-    buffer <- for bufferId $ getInterface >=> maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|wl_surface: attach of a buffer that does not exist|]) pure
+    buffer <- for bufferId $ readObjRef >=> maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|wl_surface: attach of a buffer that does not exist|]) pure
     atomicModifyIORef' surface.pendingState $ \s -> (s{cuBuffer = Just buffer, cuOffset = Just (x, y)}, ())
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_damage x y w h) = do
@@ -982,8 +991,8 @@ instance Object WlSurface where
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_frame cb) = do
     done <- newTVarIO False
-    registerObject msg WlCallback{wlid = cb, done}
-    atomicModifyIORef' surface.pendingState $ \s -> (s{cuFrameCallbacks = cb : s.cuFrameCallbacks}, ())
+    callback <- registerObject msg cb $ \ref -> WlCallback{ref, done}
+    atomicModifyIORef' surface.pendingState $ \s -> (s{cuFrameCallbacks = callback.ref : s.cuFrameCallbacks}, ())
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_set_opaque_region region) = do
     atomicModifyIORef' surface.pendingState $ \s -> (s{cuOpaqueRegion = Just region}, ())
@@ -1005,14 +1014,14 @@ instance Object WlSurface where
     forwardMessage surface msg
   onRequest surface msg@(Request_wl_surface_get_release release) = do
     done <- newTVarIO False
-    registerObject msg WlCallback{wlid = release, done}
-    atomicModifyIORef' surface.pendingState $ \s -> (s{cuBufferRelease = Just release}, ())
+    callback <- registerObject msg release $ \ref -> WlCallback{ref, done}
+    atomicModifyIORef' surface.pendingState $ \s -> (s{cuBufferRelease = Just callback.ref}, ())
     forwardMessage surface msg
   onRequest surface msg@Request_wl_surface_commit{} = do
     cu <- liftIO $ atomicSwapIORef surface.pendingState mempty
     synchronizedParent surface >>= \case
       Just parent -> atomicModifyIORef' parent.pendingState $ \s ->
-        (s{cuSyncUpdates = Map.insertWith (flip (<>)) surface.wlid (SyncContentUpdate cu) s.cuSyncUpdates}, ())
+        (s{cuSyncUpdates = Map.insertWith (flip (<>)) surface.ref (SyncContentUpdate cu) s.cuSyncUpdates}, ())
       Nothing -> do
         env <- getConnectionEnv
         -- Because the compositor decides when an update is applied
@@ -1038,14 +1047,14 @@ instance Global WlSeat
 
 instance Object WlSeat where
   type IfaceOf WlSeat = Wl_seat
-  onRequest seat msg@(Request_wl_seat_get_pointer wlid) = do
-    registerObject msg WlPointer{wlid}
+  onRequest seat msg@(Request_wl_seat_get_pointer pointerId) = do
+    void $ registerObject msg pointerId WlPointer
     forwardMessage seat msg
-  onRequest seat msg@(Request_wl_seat_get_keyboard wlid) = do
-    registerObject msg WlKeyboard{wlid}
+  onRequest seat msg@(Request_wl_seat_get_keyboard keyboardId) = do
+    void $ registerObject msg keyboardId WlKeyboard
     forwardMessage seat msg
-  onRequest seat msg@(Request_wl_seat_get_touch wlid) = do
-    registerObject msg WlTouch{wlid}
+  onRequest seat msg@(Request_wl_seat_get_touch touchId) = do
+    void $ registerObject msg touchId WlTouch
     forwardMessage seat msg
   onRequest seat msg@Request_wl_seat_release{} =
     forwardAndDrop seat msg
@@ -1122,7 +1131,7 @@ instance Object WlTouch where
 
 -- WlOutput {{{
 instance Global WlOutput where
-  global wlid = do
+  global ref = do
     outputGeometry <- newIORef OutputGeometry{outputPosition = (0, 0), outputSize = (0, 0), subpixel = Enum_wl_output_subpixel_horizontal_rgb, make = mempty, model = mempty, outputTransform = Enum_wl_output_transform_normal}
     outputMode <- newIORef OutputMode{outputFlags = Enum_wl_output_mode{mode_current = False, mode_preferred = False}, modeWidth = 0, modeHeight = 0, modeRefresh = 0}
     outputScale <- newIORef 1
@@ -1185,9 +1194,9 @@ instance Object WlSubcompositor where
   type IfaceOf WlSubcompositor = Wl_subcompositor
   onRequest subcompositor msg@Request_wl_subcompositor_destroy =
     forwardAndDrop subcompositor msg
-  onRequest subcompositor msg@(Request_wl_subcompositor_get_subsurface subsurfaceId surfaceId parentId) = do
+  onRequest subcompositor msg@(Request_wl_subcompositor_get_subsurface subsurfaceId surfaceRef parent) = do
     surface <-
-      getInterface surfaceId >>= \case
+      readObjRef surfaceRef >>= \case
         Nothing -> protocolViolation Unrecoverable msg subcompositor Enum_wl_subcompositor_error_bad_surface [wl|could not find surface|]
         Just surface -> pure surface
     SurfaceRole role <- readIORef surface.role
@@ -1196,8 +1205,8 @@ instance Object WlSubcompositor where
       Nothing -> protocolViolation Unrecoverable msg subcompositor Enum_wl_subcompositor_error_bad_surface [wl|surface already has a role assigned|]
     position <- newIORef (0, 0)
     synchronized <- newIORef True
-    registerObject msg WlSubsurface{wlid = subsurfaceId, surface = surfaceId, parent = parentId, position, synchronized}
-    atomicWriteIORef surface.role $ SurfaceRole subsurfaceId
+    subsurface <- registerObject msg subsurfaceId $ \ref -> WlSubsurface{ref, surface = surfaceRef, parent, position, synchronized}
+    atomicWriteIORef surface.role $ SurfaceRole subsurface.ref
     forwardMessage subcompositor msg
 
   onEvent _ = \case {}
@@ -1208,11 +1217,11 @@ instance Object WlSubcompositor where
 instance Object WlSubsurface where
   type IfaceOf WlSubsurface = Wl_subsurface
   onRequest subsurface msg@Request_wl_subsurface_destroy = do
-    surfaceObj' <- getInterface subsurface.surface
+    surfaceObj' <- readObjRef subsurface.surface
     case surfaceObj' of
       Just surfaceObj -> atomicWriteIORef surfaceObj.role $ SurfaceRole ()
       Nothing -> pass
-    parentObj' <- getInterface subsurface.parent
+    parentObj' <- readObjRef subsurface.parent
     case parentObj' of
       Just parentObj -> do
         atomicWriteIORef parentObj.role $ SurfaceRole ()
@@ -1227,9 +1236,9 @@ instance Object WlSubsurface where
     atomicWriteIORef subsurface.position (x, y)
     forwardMessage subsurface msg
   onRequest subsurface msg@(Request_wl_subsurface_place_below sibling) = do
-    parentSurface' <- getInterface subsurface.parent
+    parentSurface' <- readObjRef subsurface.parent
     case parentSurface' of
-      Nothing -> protocolViolation Unrecoverable msg subsurface.wlid Enum_wl_subsurface_error_bad_surface [wl|invalid parent surface|]
+      Nothing -> protocolViolation Unrecoverable msg subsurface.ref Enum_wl_subsurface_error_bad_surface [wl|invalid parent surface|]
       Just parentSurface -> do
         committed <- atomically $ lastCommittedStack parentSurface
         b <- atomicModifyIORef' parentSurface.pendingState $ \s ->
@@ -1239,12 +1248,12 @@ instance Object WlSubsurface where
               joint2 = (before Seq.|> subsurface.surface) <> after
               (below, above) = Seq.breakl (== subsurface.parent) joint2
            in bool (s{cuSubsurfaces = Just SubsurfaceStack{below, above}}, True) (s, False) (after == Seq.empty)
-        unless b $ protocolViolation Unrecoverable msg subsurface.wlid Enum_wl_subsurface_error_bad_surface [wl|wl_surface is not a sibling or the parent|]
+        unless b $ protocolViolation Unrecoverable msg subsurface.ref Enum_wl_subsurface_error_bad_surface [wl|wl_surface is not a sibling or the parent|]
     forwardMessage subsurface msg
   onRequest subsurface msg@(Request_wl_subsurface_place_above sibling) = do
-    parentSurface' <- getInterface subsurface.parent
+    parentSurface' <- readObjRef subsurface.parent
     case parentSurface' of
-      Nothing -> protocolViolation Unrecoverable msg subsurface.wlid Enum_wl_subsurface_error_bad_surface [wl|invalid parent surface|]
+      Nothing -> protocolViolation Unrecoverable msg subsurface.ref Enum_wl_subsurface_error_bad_surface [wl|invalid parent surface|]
       Just parentSurface -> do
         committed <- atomically $ lastCommittedStack parentSurface
         b <- atomicModifyIORef' parentSurface.pendingState $ \s ->
@@ -1254,7 +1263,7 @@ instance Object WlSubsurface where
                   let (below, above) = Seq.breakl (== subsurface.parent) ((before Seq.|> found Seq.|> subsurface.surface) <> after)
                    in (s{cuSubsurfaces = Just SubsurfaceStack{below, above}}, True)
                 (_, Seq.Empty) -> (s, False)
-        unless b $ protocolViolation Unrecoverable msg subsurface.wlid Enum_wl_subsurface_error_bad_surface [wl|wl_surface is not a sibling or the parent|]
+        unless b $ protocolViolation Unrecoverable msg subsurface.ref Enum_wl_subsurface_error_bad_surface [wl|wl_surface is not a sibling or the parent|]
     forwardMessage subsurface msg
   onRequest subsurface msg@Request_wl_subsurface_set_sync = do
     atomicWriteIORef subsurface.synchronized True
@@ -1276,7 +1285,7 @@ instance Object WlFixes where
     forwardAndDrop fixes msg
   onRequest fixes msg@(Request_wl_fixes_destroy_registry registry) = do
     forwarded <- forwardMessage fixes msg
-    dropped <- dropObject msg registry -- registry, not fixes is dropped so `forwardAndDrop can't be used.
+    dropped <- dropObject registry -- registry, not fixes is dropped so `forwardAndDrop can't be used.
     pure $ forwarded <> dropped
 
   onEvent _ = \case {}

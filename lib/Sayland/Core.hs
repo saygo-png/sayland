@@ -5,6 +5,8 @@ module Sayland.Core (
   Object (..),
   Outbox,
   TObjectID,
+  ObjRef (refID),
+  DestroyedObject (..),
   Outgoing,
   Incoming,
   Global (..),

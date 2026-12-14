@@ -54,7 +54,7 @@ program = do
     _ -> pass
 
   surface <- newObject wl_compositor #create_surface
-  layer_surface <- newObject zwlr_layer_shell_v1 $ #get_layer_surface surface.wlid Nothing #background [wl|wallpaper|]
+  layer_surface <- newObject zwlr_layer_shell_v1 $ #get_layer_surface surface.ref Nothing #background [wl|wallpaper|]
 
   sendMsg layer_surface $ #set_size (fromIntegral bufferWidth) (fromIntegral bufferHeight)
   sendMsg layer_surface $ #set_exclusive_zone $ -1
@@ -74,7 +74,7 @@ program = do
 
           liftIO $ hPut fileHandle (rainbowImage bufferWidth bufferHeight)
           hFlush fileHandle
-          sendMsg surface $ #attach (Just wl_buffer.wlid) 0 0
+          sendMsg surface $ #attach (Just wl_buffer.ref) 0 0
           sendMsg surface #commit
 
           -- Keep the wallpaper up until the compositor goes away.

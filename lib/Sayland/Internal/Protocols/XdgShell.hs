@@ -21,34 +21,34 @@ import Sayland.Wire
 -- Objects {{{
 
 -- | The object implementing t'Xdg_wm_base'.
-newtype XdgWmBase = XdgWmBase {wlid :: TObjectID Xdg_wm_base}
+newtype XdgWmBase = XdgWmBase {ref :: ObjRef Xdg_wm_base}
 
 -- TODO: xdgRole might be unnecessary, instead WlSurface.role should be used.
 
 -- | The object implementing t'Xdg_surface'.
-data XdgSurface = XdgSurface {wlid :: TObjectID Xdg_surface, wl_surface :: TObjectID Wl_surface, xdgRole :: IORef (Maybe XDGRole)}
+data XdgSurface = XdgSurface {ref :: ObjRef Xdg_surface, wl_surface :: ObjRef Wl_surface, xdgRole :: IORef (Maybe XDGRole)}
 
 -- | The object implementing t'Xdg_toplevel'.
 data XdgToplevel = XdgToplevel
-  { toplevel_xdg_surface :: TObjectID Xdg_surface
-  , wlid :: TObjectID Xdg_toplevel
+  { toplevel_xdg_surface :: ObjRef Xdg_surface
+  , ref :: ObjRef Xdg_toplevel
   , size :: IORef (Int32, Int32)
-  , parent :: IORef (Maybe (TObjectID Xdg_toplevel))
+  , parent :: IORef (Maybe (ObjRef Xdg_toplevel))
   }
 
 -- | The object implementing t'Xdg_popup'.
 data XdgPopup = XdgPopup
-  { popup_xdg_surface :: TObjectID Xdg_surface
-  , wlid :: TObjectID Xdg_popup
-  , parent :: Maybe (TObjectID Xdg_surface)
-  , positioner :: TObjectID Xdg_positioner
+  { popup_xdg_surface :: ObjRef Xdg_surface
+  , ref :: ObjRef Xdg_popup
+  , parent :: Maybe (ObjRef Xdg_surface)
+  , positioner :: ObjRef Xdg_positioner
   }
 
 -- | The role an t'Xdg_surface' was given.
 data XDGRole = XDGToplevel XdgToplevel | XDGPopup XdgPopup
 
 -- | The object implementing t'Xdg_positioner'.
-data XdgPositioner = XdgPositioner {wlid :: TObjectID Xdg_positioner, state :: IORef PositionerState}
+data XdgPositioner = XdgPositioner {ref :: ObjRef Xdg_positioner, state :: IORef PositionerState}
 
 -- | State tracking for t'Xdg_positioner'. 'Nothing' means the protocol default.
 data PositionerState = PositionerState
@@ -75,16 +75,13 @@ instance Object XdgWmBase where
     forwardAndDrop wm_base msg
   onRequest wm_base msg@(Request_xdg_wm_base_create_positioner positionerId) = do
     state <- newIORef $ PositionerState Nothing Nothing Nothing Nothing Nothing Nothing Nothing False Nothing
-    registerObject msg XdgPositioner{wlid = positionerId, state}
+    void . registerObject msg positionerId $ \ref -> XdgPositioner{ref, state}
     forwardMessage wm_base msg
-  onRequest wm_base msg@(Request_xdg_wm_base_get_xdg_surface xdgSurfaceId surfaceId) = do
-    getInterface surfaceId >>= \case
-      Just _ -> do
-        -- TODO there are 3 checks to be made beforehand.
-        ref <- newIORef Nothing
-        registerObject msg XdgSurface{wlid = xdgSurfaceId, wl_surface = surfaceId, xdgRole = ref}
-        forwardMessage wm_base msg
-      Nothing -> protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|xdg_wm_base: get_xdg_surface called on a non-surface object|]
+  onRequest wm_base msg@(Request_xdg_wm_base_get_xdg_surface xdgSurfaceId wl_surface) = do
+    -- TODO there are 3 checks to be made beforehand.
+    xdgRole <- newIORef Nothing
+    void . registerObject msg xdgSurfaceId $ \ref -> XdgSurface{ref, wl_surface, xdgRole}
+    forwardMessage wm_base msg
   onRequest wm_base msg@Request_xdg_wm_base_pong{} =
     forwardMessage wm_base msg
 
@@ -132,33 +129,31 @@ instance Object XdgSurface where
     roleAlive <-
       readIORef xdg_surface.xdgRole >>= \case
         Nothing -> pure False
-        Just (XDGToplevel toplevel) -> isJust <$> getInterface toplevel.wlid
-        Just (XDGPopup popup) -> isJust <$> getInterface popup.wlid
+        Just (XDGToplevel toplevel) -> isJust <$> readObjRef toplevel.ref
+        Just (XDGPopup popup) -> isJust <$> readObjRef popup.ref
     when roleAlive
       $ protocolViolation Unrecoverable msg xdg_surface Enum_xdg_surface_error_defunct_role_object [wl|destroyed before its role object|]
-    getInterface xdg_surface.wl_surface >>= \case
+    readObjRef xdg_surface.wl_surface >>= \case
       Just surfaceObj -> atomicWriteIORef surfaceObj.role $ SurfaceRole ()
       Nothing -> pass
     forwardAndDrop xdg_surface msg
   onRequest xdg_surface msg@(Request_xdg_surface_get_toplevel toplevelId) = do
-    surfaceObj <- getInterface xdg_surface.wl_surface >>= maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|xdg_surface: wl_surface no longer exists|]) pure
+    surfaceObj <- readObjRef xdg_surface.wl_surface >>= maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|xdg_surface: wl_surface no longer exists|]) pure
     SurfaceRole role <- readIORef surfaceObj.role
     unless (isJust (cast role :: Maybe ()))
       $ protocolViolation Unrecoverable msg xdg_surface Enum_xdg_surface_error_already_constructed [wl|surface already has a role|]
     size <- newIORef (0, 0)
     parent <- newIORef Nothing
-    let toplevelObject = XdgToplevel{wlid = toplevelId, toplevel_xdg_surface = xdg_surface.wlid, size, parent}
-    registerObject msg toplevelObject
+    toplevelObject <- registerObject msg toplevelId $ \ref -> XdgToplevel{ref, toplevel_xdg_surface = xdg_surface.ref, size, parent}
     atomicWriteIORef xdg_surface.xdgRole $ Just $ XDGToplevel toplevelObject
     atomicWriteIORef surfaceObj.role $ SurfaceRole toplevelObject
     forwardMessage xdg_surface msg
   onRequest xdg_surface msg@(Request_xdg_surface_get_popup popupId popupParent popupPositioner) = do
-    surfaceObj <- getInterface xdg_surface.wl_surface >>= maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|xdg_surface: wl_surface no longer exists|]) pure
+    surfaceObj <- readObjRef xdg_surface.wl_surface >>= maybe (protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object [wl|xdg_surface: wl_surface no longer exists|]) pure
     SurfaceRole role <- readIORef surfaceObj.role
     unless (isJust (cast role :: Maybe ()))
       $ protocolViolation Unrecoverable msg xdg_surface Enum_xdg_surface_error_already_constructed [wl|xdg_surface: surface already has a role|]
-    let popupObject = XdgPopup{wlid = popupId, parent = popupParent, positioner = popupPositioner, popup_xdg_surface = xdg_surface.wlid}
-    registerObject msg popupObject
+    popupObject <- registerObject msg popupId $ \ref -> XdgPopup{ref, parent = popupParent, positioner = popupPositioner, popup_xdg_surface = xdg_surface.ref}
     atomicWriteIORef xdg_surface.xdgRole $ Just $ XDGPopup popupObject
     atomicWriteIORef surfaceObj.role $ SurfaceRole popupObject
     forwardMessage xdg_surface msg

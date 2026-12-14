@@ -32,7 +32,7 @@ program = do
   xdg_wm_base <- bindToInterface Xdg_wm_base registry
 
   surface <- newObject wl_compositor #create_surface
-  xdg_surface <- newObject xdg_wm_base $ #get_xdg_surface surface.wlid
+  xdg_surface <- newObject xdg_wm_base $ #get_xdg_surface surface.ref
   _xdg_toplevel <- newObject xdg_surface #get_toplevel
 
   configured <- liftIO newEmptyTMVarIO
@@ -59,7 +59,7 @@ program = do
 
         liftIO $ hPut fileHandle $ rainbowImage bw bh
         liftIO $ hFlush fileHandle
-        sendMsg surface $ #attach (Just wl_buffer.wlid) 0 0
+        sendMsg surface $ #attach (Just wl_buffer.ref) 0 0
         sendMsg surface #commit
         -- Keep the window up until the compositor goes away.
         untilDisconnected

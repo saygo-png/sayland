@@ -5,9 +5,8 @@
 -- | Description: Internals of Sayland.Protocols.Fifo
 module Sayland.Internal.Protocols.Fifo (module Sayland.Internal.Protocols.Fifo) where
 
-import Control.Monad (when)
+import Control.Monad (void, when)
 import Data.Foldable (traverse_)
-import Data.Text qualified as T
 import Data.Typeable (cast)
 import Sayland.Internal.Core
 import Sayland.Internal.Object
@@ -15,15 +14,14 @@ import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Fifo.Generated
 import Sayland.Internal.Protocols.Wayland
 import Sayland.Internal.Protocols.Wayland.Generated
-import Sayland.Wire
 
 -- Objects {{{
 
 -- | The object implementing t'Wp_fifo_manager_v1'.
-newtype WpFifoManagerV1 = WpFifoManagerV1 {wlid :: TObjectID Wp_fifo_manager_v1}
+newtype WpFifoManagerV1 = WpFifoManagerV1 {ref :: ObjRef Wp_fifo_manager_v1}
 
 -- | The object implementing t'Wp_fifo_v1'.
-data WpFifoV1 = WpFifoV1 {wlid :: TObjectID Wp_fifo_v1, fifoSurface :: TObjectID Wl_surface}
+data WpFifoV1 = WpFifoV1 {ref :: ObjRef Wp_fifo_v1, fifoSurface :: ObjRef Wl_surface}
 
 -- }}}
 
@@ -52,18 +50,13 @@ instance Object WpFifoManagerV1 where
   type IfaceOf WpFifoManagerV1 = Wp_fifo_manager_v1
   onRequest manager msg@Request_wp_fifo_manager_v1_destroy =
     forwardAndDrop manager msg
-  onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surfaceId) = do
-    getInterface surfaceId >>= \case
-      Just _ -> do
-        objects <- readTVarIO . (.objects) =<< getConnectionEnv
-        let isFifoOfSurface (SomeObject object) = maybe False (\fifo -> fifo.fifoSurface == surfaceId) (cast @_ @WpFifoV1 object)
-        when (any isFifoOfSurface objects)
-          $ protocolViolation Unrecoverable msg manager Enum_wp_fifo_manager_v1_error_already_exists "get_fifo: the surface already has a fifo object"
-        registerObject msg WpFifoV1{wlid = fifoId, fifoSurface = surfaceId}
-        forwardMessage manager msg
-      Nothing ->
-        let errTxt = wlTextLossy $ "wp_fifo_manager_v1.get_fifo: surface `" <> T.show surfaceId <> "` does not exist"
-         in protocolViolation Unrecoverable msg wlDisplayId Err_invalid_object errTxt
+  onRequest manager msg@(Request_wp_fifo_manager_v1_get_fifo fifoId surface) = do
+    objects <- readTVarIO . (.objects) =<< getConnectionEnv
+    let isFifoOfSurface (_, SomeObject object) = maybe False (\fifo -> fifo.fifoSurface == surface) (cast @_ @WpFifoV1 object)
+    when (any isFifoOfSurface objects)
+      $ protocolViolation Unrecoverable msg manager Enum_wp_fifo_manager_v1_error_already_exists "get_fifo: the surface already has a fifo object"
+    void . registerObject msg fifoId $ \ref -> WpFifoV1{ref, fifoSurface = surface}
+    forwardMessage manager msg
 
   onEvent _ = \case {}
 
@@ -73,14 +66,14 @@ instance Object WpFifoManagerV1 where
 instance Object WpFifoV1 where
   type IfaceOf WpFifoV1 = Wp_fifo_v1
   onRequest fifo msg@Request_wp_fifo_v1_set_barrier = do
-    getInterface fifo.fifoSurface >>= \case
+    readObjRef fifo.fifoSurface >>= \case
       Just surface -> do
         barrier <- atomically $ fifoBarrier surface
         atomicModifyIORef' surface.pendingState $ \cu -> (cu{cuOnApply = cu.cuOnApply <> [writeTVar barrier True]}, ())
         forwardMessage fifo msg
       Nothing -> mempty <$ protocolViolation Recoverable msg fifo Enum_wp_fifo_v1_error_surface_destroyed "set_barrier: the associated surface no longer exists"
   onRequest fifo msg@Request_wp_fifo_v1_wait_barrier = do
-    getInterface fifo.fifoSurface >>= \case
+    readObjRef fifo.fifoSurface >>= \case
       Just surface -> do
         barrier <- atomically $ fifoBarrier surface
         -- Constraint always ready for a synchronized subsurface per the wait_barrier spec.
