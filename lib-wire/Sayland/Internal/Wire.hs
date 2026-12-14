@@ -18,6 +18,7 @@ import Data.Binary
 import Data.Binary.Put
 import Data.Bits (Bits, FiniteBits (finiteBitSize), shiftL, (.|.))
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder.Extra (smallChunkSize, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Lazy qualified as BSL
 import Data.Functor
 import Data.Int
@@ -49,7 +50,13 @@ data Perspective = Client | Server
 runWirePut :: WirePut () -> (BS.ByteString, [Fd])
 runWirePut p = (BSL.toStrict bytes, reverse fds) -- `WlFd` conses, so the state is newest first.
   where
-    (fds, bytes) = runPutM (State.execStateT p [])
+    putter = State.execStateT p []
+    -- Only the fds: the bytes `runPutM` would make are never forced.
+    fds = fst (runPutM putter)
+    bytes = toLazyByteStringWith (untrimmedStrategy firstBufferSize smallChunkSize) BSL.empty (execPut putter)
+    -- Most messages are a few words, so the first buffer is small. By default it is about 4 KiB.
+    firstBufferSize :: Int
+    firstBufferSize = 128
 
 -- | Run a `WireGet`, taking file descriptors from the front of the list.
 -- Returns the bytes and the file descriptors it did not take.
