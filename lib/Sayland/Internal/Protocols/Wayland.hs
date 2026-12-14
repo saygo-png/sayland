@@ -445,7 +445,7 @@ checkPeerIDOrder msg oid = do
       $ "new object ID " <> T.show n <> " skips ahead of the next one the peer may use"
 
 -- | Remove an object from the objects map, for the message that destroys it.
--- On a server this also runs @delete_id@ and puts resulting message in an t`Outbox`.
+-- On a server, for an object the client created, this also puts a @delete_id@ for it in an t`Outbox`.
 -- A client keeps a t'Zombie' of an object it created, until the server's @delete_id@ for it.
 dropObject :: (Message m) => m -> TObjectID a -> Wayland p Outbox
 dropObject msg oid@(TObjectID i) = do
@@ -458,7 +458,12 @@ dropObject msg oid@(TObjectID i) = do
       when (me == Client && allocatedBy i == Client) . modifyTVar' env.zombies . Map.insert i $ Zombie (Proxy @(IfaceOf o))
     pure $ isJust dropped
   unless removed $ protocolViolation Unrecoverable msg oid Err_invalid_object [wl|object already destroyed|]
-  onServer . pure $ outgoingMessage (Event_wl_display_delete_id $ fromAnyObjectID i) wlDisplayId
+  -- @delete_id@ tells the client it may reuse the ID of an object it created. The server's own IDs aren't the client's
+  -- to reuse, and libwayland clients log an error for a @delete_id@ of one.
+  onServer . pure $
+    if allocatedBy i == Client
+      then outgoingMessage (Event_wl_display_delete_id $ fromAnyObjectID i) wlDisplayId
+      else mempty
 
 -- | `forwardMessage` followed by `dropObject`, the results put in an t`Outbox`.
 -- Most destructor handlers can be implemented in one line by just calling this.
