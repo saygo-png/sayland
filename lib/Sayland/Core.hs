@@ -17,6 +17,8 @@ module Sayland.Core (
   ServerEnv (..),
   KnownPerspective (..),
   EventHandler (..),
+  ObjectHandler (..),
+  EventLabel (..),
   Interface (..),
   SomeObject (..),
   Message (..),

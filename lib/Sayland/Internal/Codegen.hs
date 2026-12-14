@@ -269,6 +269,28 @@ mkRequestLabels formatter int = for int.requests $ \request -> do
       Spec.ArgNewId _ -> True
       _ -> False
 
+-- | Let a label stand for each event of an interface, for `Sayland.Object.addObjectHandler`:
+-- @addObjectHandler surface #enter $ \\output -> ...@.
+--
+-- The handler's type is in the context instead of the instance head, so that its arguments get inferred from the label:
+--
+-- > instance (f ~ (ObjRef Wl_output -> Wayland Client ())) => IsLabel "enter" (EventLabel Wl_surface f) where
+-- >   fromLabel = EventLabel $ \handler -> \case
+-- >     Event_wl_surface_enter output -> Just (handler output)
+-- >     _ -> Nothing
+mkEventLabels :: (String -> String) -> Spec.Interface -> Q [Dec]
+mkEventLabels formatter int = for int.events $ \event -> do
+  args <- for event.args $ \arg -> (,arg) <$> newName arg.name
+  f <- newName "f"
+  handler <- newName "handler"
+  let handlerType = foldr (\(_, arg) result -> [t|$(pure (argCodec formatter Server int.name arg).argTy) -> $result|]) [t|Wayland 'Client ()|] args
+      this = match (conP (mkName $ "Event_" <> int.name <> "_" <> event.name) (varP . fst <$> args)) (normalB [|Just $(foldl' appE (varE handler) (varE . fst <$> args))|]) []
+      others = [match wildP (normalB [|Nothing|]) [] | length int.events > 1]
+  instanceD
+    (cxt [[t|$(varT f) ~ $handlerType|]])
+    [t|IsLabel $(litT $ strTyLit event.name) (EventLabel $(conT . mkName $ formatter int.name) $(varT f))|]
+    [funD 'fromLabel [clause [] (normalB [|EventLabel $ \ $(varP handler) -> $(lamCaseE $ this : others)|]) []]]
+
 -- | Generate the `showMessage` method of a `Message` instance.
 mkShow :: String -> String -> String -> [(Word16, Spec.Message)] -> Q [Dec]
 mkShow interfaceName prefix prefix2 events =
@@ -386,7 +408,7 @@ loadInterface formatter int = do
         , mkMessageInstances formatter int.name "Event_" $ zip [0 ..] int.events
         , mkMessageInstances formatter int.name "Request_" $ zip [0 ..] int.requests
         ]
-  labels <- mkRequestLabels formatter int
+  labels <- (<>) <$> mkRequestLabels formatter int <*> mkEventLabels formatter int
   let ty = conT iface
       event = conT . mkName $ "Event_" <> int.name
       request = conT . mkName $ "Request_" <> int.name

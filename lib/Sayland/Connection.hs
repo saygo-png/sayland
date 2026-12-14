@@ -147,9 +147,13 @@ dispatchWith handle ref opcode msg = do
     _ -> pass
   sent <- sendOutboxIf (isCurrent env ref) =<< handle message
   if sent
-    then forM_ handlers $ \case
-      (HandleAfter f) -> forM_ (cast message) $ f oid
-      _ -> pass
+    then do
+      forM_ handlers $ \case
+        (HandleAfter f) -> forM_ (cast message) $ f oid
+        _ -> pass
+      own <- Map.lookup oid <$> readTVarIO env.objectHandlers
+      forM_ own $ \(generation, objectHandlers) ->
+        when (generation == ref.generation) . forM_ objectHandlers $ \(ObjectHandler f) -> forM_ (cast message) f
     else logDebug $ "ignored a message to " <> show oid <> ", destroyed while it was handled"
 
 -- }}}
@@ -273,6 +277,7 @@ newConnectionEnv connectionSocket interfaceTable eventHandlers onRecoverable log
   globals <- newIORef mempty
   fds <- newTVarIO []
   zombies <- newTVarIO mempty
+  objectHandlers <- newTVarIO mempty
   pure ConnectionEnv{..}
 
 -- vim: foldmethod=marker

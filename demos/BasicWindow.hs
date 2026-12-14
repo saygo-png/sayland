@@ -18,7 +18,7 @@ main = withWaylandClient table program
 
 program :: Wayland Client ()
 program = do
-  waylandEnv@(ClientEnv env) <- ask
+  waylandEnv <- ask
 
   display <- getWlDisplay
   registry <- newObject display #get_registry
@@ -36,9 +36,8 @@ program = do
   _xdg_toplevel <- newObject xdg_surface #get_toplevel
 
   configured <- liftIO newEmptyTMVarIO
-  modifyIORef env.eventHandlers $ (:) $ HandleAfter $ \_oid -> \case
-    (Event_xdg_surface_configure _) -> do
-      atomically $ writeTMVar configured ()
+  addObjectHandler xdg_surface #configure $ \_serial ->
+    atomically $ writeTMVar configured ()
   sendMsg surface #commit
   atomically $ takeTMVar configured
   bufferWidth <- newIORef 512

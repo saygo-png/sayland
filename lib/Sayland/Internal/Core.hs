@@ -187,6 +187,19 @@ data EventHandler p where
   -- | Event Handler that fires after the implemented handling of an event
   HandleAfter :: (Typeable m, Message m) => (AnyObjectID -> m -> Wayland p ()) -> EventHandler p
 
+type role ObjectHandler nominal
+
+-- | A handler for the messages one object gets. See `Sayland.Object.addObjectHandler`.
+data ObjectHandler p where
+  ObjectHandler :: (Typeable m) => (m -> Wayland p ()) -> ObjectHandler p
+
+type role EventLabel nominal representational
+
+-- | The event of interface @i@ that a label names, given a handler @f@ taking its arguments:
+-- @#configure :: EventLabel Zwlr_layer_surface_v1 (Word32 -> Word32 -> Word32 -> Wayland Client ())@.
+-- It gives the handler applied to an event, if the event is that one. See `Sayland.Object.addObjectHandler`.
+newtype EventLabel i f = EventLabel (f -> Event i -> Maybe (Wayland Client ()))
+
 -- | Class defining an Interface as a named collection of events and requests.
 -- Generated from the protocol, for an empty type named after the interface, like @Wl_surface@.
 -- This does not include implementations of events and requests which are supplied by `Object`.
@@ -388,6 +401,8 @@ data ConnectionEnv (p :: Perspective) = ConnectionEnv
   -- ^ Table of interfaces supported by the client. This allows for adding in custom protocols.
   , eventHandlers :: IORef [EventHandler p]
   -- ^ Custom event handlers that run on received events.
+  , objectHandlers :: TVar (Map AnyObjectID (Word64, [ObjectHandler p]))
+  -- ^ The handlers of each object, with its generation.
   , fds :: TVar [Fd]
   -- ^ File descriptors received but not yet taken by a message, oldest first.
   , zombies :: TVar (Map AnyObjectID Zombie)
@@ -628,6 +643,7 @@ removeDropped me env ref = do
   case Map.lookup oid objects of
     Just (generation, SomeObject (_ :: o)) | generation == ref.generation -> do
       writeTVar env.objects $ Map.delete oid objects
+      modifyTVar' env.objectHandlers $ Map.delete oid
       case (me, allocatedBy oid) of
         -- The server sends @delete_id@ only for the objects the client created, so only those get a zombie, as in libwayland.
         (Client, Client) -> modifyTVar' env.zombies . Map.insert oid $ Zombie (Proxy @(IfaceOf o))

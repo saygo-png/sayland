@@ -76,6 +76,7 @@ tests =
     , testCase "a layer surface's state changes with the next commit of its surface" layerStateAppliesOnCommit
     , testCase "a layer surface keeps the configure events it gets until they are acked" layerConfigureAck
     , testCase "a closed layer surface has to answer that it is closed" layerClosed
+    , testCase "an object's event handler gets the event's arguments, and goes away with the object" objectEventHandler
     , testCase "the compositor rejects a layer surface for a surface that already has a role" rejectsSecondLayerSurface
     , testCase "withEventLoop returns what the client returns" eventLoopReturns
     , testCase "withEventLoop throws the event loop's error to the client" eventLoopThrows
@@ -887,6 +888,33 @@ layerClosed = withSession $ \s -> do
     sendMsg compositorLayerSurface Event_zwlr_layer_surface_v1_closed
   roundtrip
   atomically (tryReadTMVar layerSurface.pending) >>=@?== Just LayerClosed
+
+-- | A handler added with a label runs after the object handled the event, and not for a later object given its ID.
+objectEventHandler :: Assertion
+objectEventHandler = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
+  firstSurface <- newObject compositor #create_surface
+  surfaces :: [WlSurface] <- replicateM 2 $ newObject compositor #create_surface
+  let newLayerSurface surface = newObject shell $ #get_layer_surface surface.ref Nothing #top [wl|test|]
+      configure layerSurface = do
+        roundtrip
+        compositorLayerSurface <- liftIO $ compositorObject s layerSurface.ref >>= maybe (assertFailure "the compositor has no zwlr_layer_surface_v1") pure
+        liftIO . asCompositor s . sendMsg compositorLayerSurface $ Event_zwlr_layer_surface_v1_configure 1 100 50
+        roundtrip
+  layerSurface <- newLayerSurface firstSurface
+  handled <- newIORef []
+  addObjectHandler layerSurface #configure $ \serial width height -> do
+    pending <- atomically $ tryReadTMVar layerSurface.pending
+    modifyIORef handled (<> [(LayerConfigure{serial, width, height}, pending)])
+  configure layerSurface
+  readIORef handled >>=@?== [(LayerConfigure 1 100 50, Just . LayerUnacked $ pure (LayerConfigure 1 100 50))]
+  sendMsg layerSurface #destroy
+  roundtrip
+  later <- traverse newLayerSurface surfaces
+  liftIO . assertBool "the ID was not reused" $ layerSurface.ref.refID `elem` map (.ref.refID) later
+  traverse_ configure later
+  length <$> readIORef handled >>=@?== 1
 
 -- | A second layer surface for a surface is a role error.
 rejectsSecondLayerSurface :: Assertion

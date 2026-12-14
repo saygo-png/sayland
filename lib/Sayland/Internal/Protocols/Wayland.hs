@@ -595,6 +595,7 @@ instance Object WlDisplay where
     case mkWlObjectID dId of
       Just oid -> atomically $ do
         modifyTVar' env.objects (Map.delete oid)
+        modifyTVar' env.objectHandlers (Map.delete oid)
         zombie <- stateTVar env.zombies $ \zombies -> (Map.member oid zombies, Map.delete oid zombies)
         -- The server is done with an object the client destroyed, so the client may give its ID to a new one.
         when zombie $ modifyTVar' env.freeIDs (oid :)

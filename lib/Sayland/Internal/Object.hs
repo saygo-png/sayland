@@ -15,6 +15,18 @@ import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Wire
 
+-- | Run a handler on the events of one object that a label names, with their arguments, after the object handled them:
+-- @addObjectHandler layerSurface #configure $ \\serial width height -> ...@. The handler goes away with the object.
+addObjectHandler :: (Object o) => o -> EventLabel (IfaceOf o) f -> f -> Wayland Client ()
+addObjectHandler obj (EventLabel match) handler = do
+  env <- getConnectionEnv
+  let add =
+        Just . \case
+          Just (generation, handlers) | generation == obj.ref.generation -> (generation, handlers <> [new])
+          _ -> (obj.ref.generation, [new])
+      new = ObjectHandler $ \event -> sequence_ (match handler event)
+  atomically . modifyTVar' env.objectHandlers $ Map.alter add (toObjectID obj.ref)
+
 -- | Takes the next `ObjectID` from the counter. Prefer `newObject`, or `withNewObjectID` to send the message yourself.
 -- The peer must get new IDs in the order they were allocated. An ID made with this alone does not ensure that.
 newObjectID :: (IDRange p, KnownPerspective p) => Wayland p (ObjectID p)
@@ -41,6 +53,7 @@ withNewObjectID send = do
     -- The ID is given back if the message isn't sent, so no object the handler registered may keep it.
     let forget = atomically $ do
           modifyTVar' env.objects . Map.delete $ toAnyObjectID oid
+          modifyTVar' env.objectHandlers . Map.delete $ toAnyObjectID oid
           forM_ reused $ \i -> modifyTVar' env.freeIDs (toAnyObjectID i :)
     result <- runReaderT (send oid) waylandEnv `onException` forget
     pure (next', result)
