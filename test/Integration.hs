@@ -51,6 +51,8 @@ tests =
     , testCase "a request the client rejects is never sent" rejectsOwnRequest
     , testCase "the compositor reports a protocol violation to the client" reportsViolation
     , testCase "the compositor reports a malformed message to the client" reportsMalformed
+    , testCase "a message larger than the maximum is never sent" refusesLargeMessage
+    , testCase "a request creating an object that is too large to send leaves its ID free" refusedNewObjectFreesID
     , testCase "Client and Server IDs don't collide" serverIDsDoNotCollide
     , testCase "the compositor rejects an ID that is still in use" rejectsReusedID
     , testCase "the compositor rejects a message to an object that does not exist" rejectsUnknownObject
@@ -73,7 +75,7 @@ tests =
     ]
 
 table :: ProtocolTable
-table = waylandTable <> xdg_shellTable <> fifo_v1Table <> linux_dmabuf_v1Table
+table = waylandTable <> xdg_shellTable <> fifo_v1Table <> linux_dmabuf_v1Table <> wlr_layer_shell_unstable_v1Table
 
 -- | The client binds some globals. The objects it then creates exist on the compositor too.
 bindsGlobals :: Assertion
@@ -431,6 +433,29 @@ reportsMalformed = withSession $ \s -> do
   -- wl_display.sync, with the null object for its callback.
   queueRawMessage (toObjectID s.display.wlid) 0 (putWlUInt 0)
   liftIO $ expectProtocolError s Err_invalid_method
+
+-- | A request too large for the compositor to accept is refused before it is sent, and the connection carries on.
+refusesLargeMessage :: Assertion
+refusesLargeMessage = withSession $ \s -> do
+  manager <- bindToInterface Wl_data_device_manager s.registry
+  source <- newObject manager #create_data_source
+  let mime = wlTextLossy . toText $ replicate maxMessageSize 'a'
+  refused <- (False <$ sendMsg source (#offer mime)) `catchW` \(_ :: InvalidSize) -> pure True
+  liftIO $ assertBool "the request was sent" refused
+  roundtrip
+  liftIO $ tryReadMVar s.clientLoopEnded >>= assertBool "the connection ended" . isNothing
+
+-- | The ID of an object whose request was refused is given back, so the next object can have it.
+refusedNewObjectFreesID :: Assertion
+refusedNewObjectFreesID = withSession $ \s -> do
+  compositor <- bindToInterface Wl_compositor s.registry
+  shell <- bindToInterface Zwlr_layer_shell_v1 s.registry
+  surface <- newObject compositor #create_surface
+  let namespace = wlTextLossy . toText $ replicate maxMessageSize 'a'
+  refused <- (False <$ newObject shell (#get_layer_surface surface.wlid Nothing #top namespace)) `catchW` \(_ :: InvalidSize) -> pure True
+  liftIO $ assertBool "the request was sent" refused
+  void $ newObject compositor #create_surface
+  roundtrip
 
 -- | Like libwayland, the compositor ends the connection when a new ID skips the next one the client may use.
 rejectsSkippedID :: Assertion

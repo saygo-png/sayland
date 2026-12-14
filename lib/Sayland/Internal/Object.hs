@@ -4,7 +4,7 @@
 -- | Description : Internals of Sayland.Object.
 module Sayland.Internal.Object (module Sayland.Internal.Object) where
 
-import Control.Exception (Exception)
+import Control.Exception (Exception, onException)
 import Control.Monad
 import Control.Monad.Reader (ask, liftIO, runReaderT)
 import Data.Data
@@ -15,7 +15,7 @@ import Sayland.Wire
 
 -- | Takes the next `ObjectID` from the counter. Prefer `newObject`, or `withNewObjectID` to send the message yourself.
 -- The peer must get new IDs in the order they were allocated. An ID made with this alone does not ensure that.
-newObjectID :: (IDRange p) => Wayland p (ObjectID p)
+newObjectID :: (IDRange p, KnownPerspective p) => Wayland p (ObjectID p)
 newObjectID = withNewObjectID pure
 
 -- | Error saying: Sayland ran out of numbers for `objectID`'s.
@@ -27,15 +27,15 @@ data ObjectIDsExhausted = ObjectIDsExhausted
 -- | Allocate an `ObjectID` and send the message creating the object with it, Done as one step using a lock.
 -- libwayland ends the connection of a peer whose new IDs arrive out of order, so allocating and queuing the message must
 -- not interleave. The writer thread sends messages in the order they were queued.
---
--- If the message is rejected before it is sent (an t'InvalidMessage'), the ID is given back. A gap would make the next ID out of order.
-withNewObjectID :: (IDRange p) => (ObjectID p -> Wayland p a) -> Wayland p a
+withNewObjectID :: (IDRange p, KnownPerspective p) => (ObjectID p -> Wayland p a) -> Wayland p a
 withNewObjectID send = do
   env <- getConnectionEnv
   waylandEnv <- ask
   liftIO . modifyMVar env.counter $ \current -> do
     oid <- maybe (throwIO ObjectIDsExhausted) pure current
-    result <- runReaderT (send oid) waylandEnv
+    -- The ID is given back if the message isn't sent, so no object the handler registered may keep it.
+    let forget = atomically . modifyTVar' env.objects . Map.delete $ toAnyObjectID oid
+    result <- runReaderT (send oid) waylandEnv `onException` forget
     pure (succObjectID oid, result)
 
 -- | Create an object and tell the peer about it, like @newObject subcompositor $ #get_subsurface child.wlid parent.wlid@.
@@ -56,6 +56,7 @@ newObject parent mkMsg = withNewObjectID $ \i -> do
 
 -- | Apply a handler associated with a message and then send it. If the message is malformed
 -- i.e the handler throws t`ProtocolError`, this will throw t`InvalidMessage` and the message will NOT be sent.
+-- A message larger than `maxMessageSize` is not sent either: this throws t`SizeTooLarge`, after the handler has run.
 -- If necessary raw messages without state changes can be sent using the internal `sendMessage`
 --
 -- With @OverloadedLabels@, a request can be written as a label: @sendMsg surface #commit@ is
