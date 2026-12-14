@@ -77,6 +77,7 @@ tests =
     , testCase "a layer surface keeps the configure events it gets until they are acked" layerConfigureAck
     , testCase "a closed layer surface has to answer that it is closed" layerClosed
     , testCase "an object's event handler gets the event's arguments, and goes away with the object" objectEventHandler
+    , testCase "an any-object handler runs on the messages of its type to every object" anyObjectHandlerWithID
     , testCase "the compositor rejects a layer surface for a surface that already has a role" rejectsSecondLayerSurface
     , testCase "withEventLoop returns what the client returns" eventLoopReturns
     , testCase "withEventLoop throws the event loop's error to the client" eventLoopThrows
@@ -282,8 +283,7 @@ noDeleteIdForServerObject :: Assertion
 noDeleteIdForServerObject = withSession $ \s -> do
   offer <- compositorCreatedOffer s
   deleted <- newIORef []
-  env <- getConnectionEnv
-  modifyIORef env.eventHandlers . (:) . HandleAfter $ \_ -> \case
+  addAnyObjectHandler $ \case
     Event_wl_display_delete_id i -> modifyIORef deleted (i :)
     _ -> pass
   sendMsg offer #destroy
@@ -915,6 +915,19 @@ objectEventHandler = withSession $ \s -> do
   liftIO . assertBool "the ID was not reused" $ layerSurface.ref.refID `elem` map (.ref.refID) later
   traverse_ configure later
   length <$> readIORef handled >>=@?== 1
+
+-- | A compositor's handler for a request gets it from every object, with the object's ID.
+anyObjectHandlerWithID :: Assertion
+anyObjectHandlerWithID = withSession $ \s -> do
+  committed <- newIORef []
+  liftIO . asCompositor s . addAnyObjectHandlerWithID $ \oid -> \case
+    Request_wl_surface_commit -> modifyIORef committed (<> [oid])
+    _ -> pass
+  compositor <- bindToInterface Wl_compositor s.registry
+  surfaces :: [WlSurface] <- replicateM 2 $ newObject compositor #create_surface
+  for_ surfaces (`sendMsg` #commit)
+  roundtrip
+  readIORef committed >>=@?== map (toObjectID . (.ref)) surfaces
 
 -- | A second layer surface for a surface is a role error.
 rejectsSecondLayerSurface :: Assertion

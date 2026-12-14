@@ -17,6 +17,7 @@ import Sayland.Wire
 
 -- | Run a handler on the events of one object that a label names, with their arguments, after the object handled them:
 -- @addObjectHandler layerSurface #configure $ \\serial width height -> ...@. The handler goes away with the object.
+-- For a handler on the messages of every object, see `addAnyObjectHandler`.
 addObjectHandler :: (Object o) => o -> EventLabel (IfaceOf o) f -> f -> Wayland Client ()
 addObjectHandler obj (EventLabel match) handler = do
   env <- getConnectionEnv
@@ -26,6 +27,19 @@ addObjectHandler obj (EventLabel match) handler = do
           _ -> (obj.ref.generation, [new])
       new = ObjectHandler $ \event -> sequence_ (match handler event)
   atomically . modifyTVar' env.objectHandlers $ Map.alter add (toObjectID obj.ref)
+
+-- | Run a handler on the messages of its type that any object gets, after the object handled them:
+-- @addAnyObjectHandler $ \\case Event_wl_registry_global name interface version -> ...; _ -> pass@.
+-- The handler stays for the whole connection. On a compositor, it runs on the messages of every client.
+-- For a handler on one object, see `addObjectHandler`.
+addAnyObjectHandler :: (Message m) => (m -> Wayland p ()) -> Wayland p ()
+addAnyObjectHandler handler = addAnyObjectHandlerWithID (const handler)
+
+-- | `addAnyObjectHandler`, with the ID of the object that got the message.
+addAnyObjectHandlerWithID :: (Message m) => (AnyObjectID -> m -> Wayland p ()) -> Wayland p ()
+addAnyObjectHandlerWithID handler = do
+  env <- getConnectionEnv
+  atomicModifyIORef' env.eventHandlers $ \handlers -> (HandleAfter handler : handlers, ())
 
 -- | Takes the next `ObjectID` from the counter. Prefer `newObject`, or `withNewObjectID` to send the message yourself.
 -- The peer must get new IDs in the order they were allocated. An ID made with this alone does not ensure that.
