@@ -63,19 +63,25 @@ library sayland-wire
     directory,
     filepath,
     mtl,
+    stm,
     template-haskell,
     text,
     unix,
 
   -- Non-boot libraries.
   build-depends:
-    network
+    network,
+    shared-memory,
 
-  hs-source-dirs: lib-wire
-  -- cabal-gild: discover lib-wire
+  -- seam/io holds the modules a test build can swap: what Sayland asks of the kernel and the scheduler.
+  hs-source-dirs:
+    lib-wire
+    seam/io
+
+  -- cabal-gild: discover lib-wire seam/io
   exposed-modules:
-    Sayland.Internal.Cloexec
     Sayland.Internal.Connection
+    Sayland.Internal.Seam
     Sayland.Internal.Wire
     Sayland.Wire
 
@@ -87,16 +93,12 @@ library
     bytestring,
     containers,
     mtl,
-    stm,
     template-haskell,
     text,
-    unix,
 
   -- Non-boot libraries.
   build-depends:
-    network,
     sayland-wire,
-    shared-memory,
     xml,
 
   hs-source-dirs: lib

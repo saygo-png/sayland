@@ -3,10 +3,7 @@
 -- | Description : Everything that has to do with making and keeping connections.
 module Sayland.Connection (module Sayland.Connection) where
 
-import Control.Concurrent (forkFinally, killThread, myThreadId, threadDelay, throwTo)
-import Control.Exception (AsyncException (ThreadKilled), IOException, bracket, bracketOnError, catch, displayException, finally, fromException, onException)
 import Control.Monad
-import Control.Monad.IO.Class
 import Control.Monad.Reader
 import Data.Binary (Word16)
 import Data.ByteString qualified as BS
@@ -15,22 +12,21 @@ import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Traversable (for)
-import Network.Socket
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland
 import Sayland.Internal.Protocols.Wayland.Generated
+import Sayland.Internal.Seam (AsyncException (ThreadKilled), IOException, Socket, accept, bracket, catch, close, closeFd, connectTo, displayException, finally, forkFinally, fromException, killThread, listenAt, myThreadId, recv, removeLink, shutdown, threadDelay, throwTo)
 import Sayland.Log
 import Sayland.Object (sendMsg)
 import Sayland.Wire
-import System.Posix (closeFd, removeLink)
 
 -- Listeners {{{
 
 -- | Listen for client connections and handle them with `handleIncomingClient`.
 listenForClients :: (MonadIO m) => ServerEnv -> m ()
 listenForClients env = do
-  (sock, _) <- liftIO $ accept env.listenSocket
+  sock <- liftIO $ accept env.listenSocket
   handleIncomingClient env sock
   listenForClients env
 
@@ -77,7 +73,7 @@ clientLoop sock = do
       Right (oid, opcode, x, rest) -> handleMessage oid opcode x >> go rest
       Left Incomplete -> do
         env <- getConnectionEnv
-        (more, newFds) <- liftIO . peerGone $ recvChunk sock
+        (more, newFds) <- liftIO . peerGone $ recv sock
         -- Nothing to read from a stream socket means the peer closed it.
         when (BS.null more) $ throwIO Disconnected
         -- Forced, so appends don't pile up into nested thunks while the peer sends fds ahead of their messages.
@@ -231,11 +227,7 @@ waylandServerSetup protocolTable =
 -- | Create a server listening on a new socket at the given path.
 waylandListen :: ProtocolTable -> FilePath -> IO ServerEnv
 waylandListen protocolTable socketPath = do
-  listenSocket <- bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \sock -> do
-    bind sock $ SockAddrUnix socketPath
-    -- The file is the server's once bound, so it goes too if listening fails.
-    listen sock 128 `onException` removeLink socketPath
-    pure sock
+  listenSocket <- listenAt socketPath
   clients <- newTVarIO mempty
   clientSerial <- newTVarIO 0
   eventHandlers <- newIORef mempty
@@ -248,7 +240,7 @@ waylandListen protocolTable socketPath = do
 waylandServerClose :: ServerEnv -> IO ()
 waylandServerClose env = do
   clients <- readTVarIO env.clients
-  forM_ clients $ \conn -> shutdown conn.connectionSocket ShutdownBoth `catch` \(_ :: IOException) -> pass
+  forM_ clients $ \conn -> shutdown conn.connectionSocket `catch` \(_ :: IOException) -> pass
   forM_ clients closeConnection
   close env.listenSocket
   removeLink env.socketPath
@@ -256,7 +248,7 @@ waylandServerClose env = do
 -- | Connect to the compositor socket at the given path.
 waylandConnect :: ProtocolTable -> FilePath -> IO (WaylandEnv Client)
 waylandConnect protocolTable path = do
-  sock <- bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \sock -> sock <$ connect sock (SockAddrUnix path)
+  sock <- connectTo path
   eventHandlers <- newIORef mempty
   ClientEnv <$> (newConnectionEnv sock (Map.fromList protocolTable) eventHandlers Reject =<< defaultLogger Client)
 

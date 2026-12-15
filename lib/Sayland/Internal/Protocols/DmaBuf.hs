@@ -6,21 +6,19 @@
 -- | Description: Internals of Sayland.Protocols.DmaBuf
 module Sayland.Internal.Protocols.DmaBuf (module Sayland.Internal.Protocols.DmaBuf) where
 
-import Control.Exception (bracket, finally, try)
 import Control.Monad
-import Control.Monad.IO.Class (liftIO)
 import Data.Binary
+import Data.Binary.Get (getWord32host, getWord64host, runGet, skip)
 import Data.Bits (Bits (shiftL), (.|.))
-import Data.Unique (newUnique)
-import Foreign (Storable (peek), castPtr, nullPtr, plusPtr)
-import MMAP (MmapException (..), mapPrivate, mkMmapFlags, mmap, munmap, protRead)
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BL
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.DmaBuf.Generated
 import Sayland.Internal.Protocols.Wayland
 import Sayland.Internal.Protocols.Wayland.Generated
+import Sayland.Internal.Seam (MmapException (..), closeFd, finally, readMapped, try)
 import Sayland.Wire
-import System.Posix (closeFd)
 
 -- Objects {{{
 
@@ -166,20 +164,10 @@ instance Object ZwpLinuxDmabufFeedbackV1 where
       let entries = fromIntegral size `div` 16
           readTable
             | entries == 0 = pure []
-            | otherwise =
-                bracket
-                  (mmap nullPtr (fromIntegral size) protRead (mkMmapFlags mapPrivate mempty) fd 0)
-                  (\ptr -> munmap ptr (fromIntegral size))
-                  $ \ptr ->
-                    -- From the last entry back, so the list is built without a stack frame per entry.
-                    let go n table
-                          | n < 0 = pure table
-                          | otherwise = do
-                              let entry = ptr `plusPtr` (16 * n)
-                              format <- peek $ castPtr entry
-                              modifier <- peek $ entry `plusPtr` 8
-                              go (n - 1) ((format, modifier) : table)
-                     in go (entries - 1) []
+            | otherwise = do
+                table <- readMapped fd (fromIntegral size)
+                let entry n = runGet ((,) <$> getWord32host <* skip 4 <*> getWord64host) (BL.fromStrict (BS.drop (16 * n) table))
+                pure $ map entry [0 .. entries - 1]
       result <- liftIO $ try readTable `finally` closeFd fd
       case result of
         Left MmapException -> logWarn "could not map the dmabuf format table"

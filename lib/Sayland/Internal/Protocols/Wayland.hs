@@ -8,9 +8,7 @@
 module Sayland.Internal.Protocols.Wayland (module Sayland.Internal.Protocols.Wayland) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (try)
 import Control.Monad
-import Control.Monad.IO.Class
 import Data.Bifunctor (bimap)
 import Data.Bool
 import Data.Coerce (coerce)
@@ -27,18 +25,13 @@ import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Data.Traversable (for)
 import Data.Typeable
-import Data.Unique (Unique, newUnique)
-import Foreign (ForeignPtr, nullPtr)
-import Foreign.Concurrent qualified as Concurrent
-import GHC.IORef (atomicSwapIORef)
 import GHC.TypeError
-import MMAP (MmapException (..), mapShared, mkMmapFlags, mmap, munmap, protRead, protWrite)
 import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland.Generated
+import Sayland.Internal.Seam (Mapping, MmapException (..), closeFd, mapShared, setFdSize, try)
 import Sayland.Wire
-import System.Posix (closeFd, setFdSize)
 
 -- | Reference to the t'Wl_display', whose ID is always 1 in Wayland. It is the first object registered, so it has the
 -- generation after `deadGeneration`.
@@ -185,7 +178,7 @@ data WlCallback = WlCallback {ref :: ObjRef Wl_callback, done :: TVar Bool}
 newtype WlCompositor = WlCompositor {ref :: ObjRef Wl_compositor}
 
 -- | A mapping of a shm pool's file. It is unmapped once nothing holds it.
-data ShmMapping = ShmMapping {ptr :: ForeignPtr (), size :: Int32}
+data ShmMapping = ShmMapping {ptr :: Mapping, size :: Int32}
 
 -- | The object implementing t'Wl_shm_pool'.
 data WlShmPool = WlShmPool
@@ -486,8 +479,7 @@ forwardAndDrop obj msg = do
 -- | @mmap@ a shm pool's fd, read/write and shared.
 mapShmPool :: (MonadIO m) => Fd -> Int32 -> m ShmMapping
 mapShmPool fd size = liftIO $ do
-  raw <- mmap nullPtr (fromIntegral size) (protRead <> protWrite) (mkMmapFlags mapShared mempty) fd 0
-  ptr <- Concurrent.newForeignPtr raw $ munmap raw (fromIntegral size)
+  ptr <- mapShared fd (fromIntegral size)
   pure ShmMapping{ptr, size}
 
 -- | `mapShmPool`, reporting a failed @mmap@ as @invalid_fd@ after running the given cleanup.

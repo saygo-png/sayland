@@ -8,8 +8,6 @@
 -- | Description : Internals of Sayland.Core.
 module Sayland.Internal.Core (module Sayland.Internal.Core) where
 
-import Control.Concurrent (forkIO)
-import Control.Exception hiding (TypeError, throwIO)
 import Control.Monad
 import Control.Monad.Reader
 import Data.Binary
@@ -24,13 +22,11 @@ import Data.Map qualified as Map
 import Data.Typeable
 import GHC.Records (HasField)
 import GHC.TypeError (ErrorMessage (..), TypeError)
-import Network.Socket (Socket, close)
-import Sayland.Internal.Cloexec (dupCloexec)
 import Sayland.Internal.Log
 import Sayland.Internal.Prelude
+import Sayland.Internal.Seam (Exception (..), Socket, SomeException, catch, catchJust, close, closeFd, dupCloexec, finally, mask, try)
 import Sayland.Wire
 import System.IO.Error (isResourceVanishedError)
-import System.Posix.IO (closeFd)
 
 -- | Type representing an `objectID` of a certain object.
 newtype TObjectID (a :: Type) = TObjectID AnyObjectID deriving newtype (Show, Eq, Ord)

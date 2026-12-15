@@ -4,17 +4,13 @@
 module Sayland.Internal.Log (module Sayland.Internal.Log) where
 
 import Control.Applicative
-import Control.Exception (IOException, catch, evaluate)
 import Control.Monad
-import Control.Monad.IO.Class
-import Data.ByteString qualified as BS
 import Data.Foldable (fold)
 import Data.Maybe
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Sayland.Internal.Prelude
-import System.Environment
-import System.IO
+import Sayland.Internal.Seam (Handle, IOException, catch, evaluate, hIsTerminalDevice, hPut, lookupEnv, stderr)
 
 -- | How important a log line is. Ordered from least to most.
 data LogLevel = LogDebug | LogInfo | LogWarn | LogError
@@ -81,7 +77,7 @@ handleLogger h minLevel = do
   colored <- hShouldColor h
   let put line = do
         bytes <- evaluate . T.encodeUtf8 $ T.pack line
-        BS.hPut h bytes `catch` \(_ :: IOException) -> pass
+        hPut h bytes `catch` \(_ :: IOException) -> pass
       write level client = put . formatLine colored level client . pure . (Nothing,)
       writeMessage direction client text = put . formatLine colored LogDebug client $ case direction of
         Received -> [(Just magenta, "<-   " <> text)]

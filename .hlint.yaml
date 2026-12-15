@@ -90,6 +90,42 @@
     note: "'pass' from Sayland.Internal.Prelude is an alias for 'pure ()'"
     rhs: pass
 
+# Sayland takes threads, exceptions, sockets, fds and the rest of the outside world from Sayland.Internal.Seam, which
+# the dejafu build replaces with a simulation. The demos and the race test driver run in base's IO, so they may import
+# these themselves.
+- modules:
+    - name:
+        - Control.Concurrent.**
+        - Control.Exception.**
+        - Control.Monad.Catch.**
+        - Control.Monad.Conc.**
+        - Control.Monad.IO.Class
+        - Control.Monad.STM
+        - Data.IORef
+        - Data.Unique
+        - Foreign
+        - Foreign.C.**
+        - Foreign.Concurrent
+        - Foreign.ForeignPtr.**
+        - Foreign.Marshal.**
+        - Foreign.Ptr
+        - GHC.Conc.**
+        - GHC.IORef
+        - MMAP
+        - Network.**
+        - System.Directory.**
+        - System.Environment
+        - System.IO
+        - System.Mem.**
+        - System.Posix.**
+        - System.Timeout
+      within: [Sayland.Internal.Seam, Main, DemoUtils, RaceTest]
+      message: "Import it from Sayland.Internal.Seam"
+- functions:
+    - name: [Data.ByteString.hPut]
+      within: [Sayland.Internal.Seam, Main, DemoUtils]
+      message: "Import it from Sayland.Internal.Seam"
+
 - arguments:
   # Tests use relude so our custom prelude doesnt apply.
   - "--ignore-glob=test"

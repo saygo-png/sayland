@@ -6,7 +6,6 @@
 module Sayland.Internal.Protocols.ExtWorkspace (module Sayland.Internal.Protocols.ExtWorkspace) where
 
 import Control.Monad
-import Control.Monad.IO.Class
 import Data.Foldable
 import Data.Maybe
 import Sayland.Internal.Core

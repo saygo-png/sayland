@@ -4,15 +4,15 @@
 -- | Description : Internals of Sayland.Object.
 module Sayland.Internal.Object (module Sayland.Internal.Object) where
 
-import Control.Exception (Exception, onException)
 import Control.Monad
-import Control.Monad.Reader (ask, liftIO, runReaderT)
+import Control.Monad.Reader (ask, runReaderT)
 import Data.Data
 import Data.Map qualified as Map
 import Data.Maybe (listToMaybe)
 import Data.Word (Word64)
 import Sayland.Internal.Core
 import Sayland.Internal.Prelude
+import Sayland.Internal.Seam (onException)
 import Sayland.Wire
 
 -- | Run a handler on the events of one object that a label names, with their arguments, after the object handled them:

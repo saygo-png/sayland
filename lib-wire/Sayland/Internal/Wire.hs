@@ -9,7 +9,6 @@
 module Sayland.Internal.Wire (module Sayland.Internal.Wire) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (Exception)
 import Control.Monad
 import Control.Monad.State.Strict (MonadTrans (lift), State, StateT)
 import Control.Monad.State.Strict qualified as State
@@ -32,7 +31,7 @@ import GHC.Exts (IsString (fromString))
 import GHC.TypeLits
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
 import Language.Haskell.TH.Syntax qualified as TH
-import System.Posix (Fd)
+import Sayland.Internal.Seam (Exception, Fd)
 import Prelude
 
 -- | WireGet monad. The state is the bytes and the file descriptors not taken yet.
