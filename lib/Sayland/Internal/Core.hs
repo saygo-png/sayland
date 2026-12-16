@@ -9,7 +9,7 @@
 module Sayland.Internal.Core (module Sayland.Internal.Core) where
 
 import Control.Monad
-import Control.Monad.Reader
+import Control.Monad.Reader hiding (MonadIO (..))
 import Data.Binary
 import Data.ByteString qualified as BS
 import Data.Coerce

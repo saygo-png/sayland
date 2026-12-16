@@ -4,7 +4,7 @@
 module Sayland.Connection (module Sayland.Connection) where
 
 import Control.Monad
-import Control.Monad.Reader
+import Control.Monad.Reader hiding (MonadIO (..))
 import Data.Binary (Word16)
 import Data.ByteString qualified as BS
 import Data.Data (Proxy, cast)

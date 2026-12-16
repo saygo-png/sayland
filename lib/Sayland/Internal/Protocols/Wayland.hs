@@ -30,7 +30,7 @@ import Sayland.Internal.Core
 import Sayland.Internal.Object
 import Sayland.Internal.Prelude
 import Sayland.Internal.Protocols.Wayland.Generated
-import Sayland.Internal.Seam (Mapping, MmapException (..), closeFd, mapShared, setFdSize, try)
+import Sayland.Internal.Seam (ErrorCall (..), Mapping, MmapException (..), closeFd, mapShared, setFdSize, try)
 import Sayland.Wire
 
 -- | Reference to the t'Wl_display', whose ID is always 1 in Wayland. It is the first object registered, so it has the
@@ -876,7 +876,7 @@ instance Object WlDataDevice where
     let dnd = Dnd{source, origin, icon, grabSerial}
     onClient $ do
       started <- atomically $ readTVar device.dnd >>= maybe (True <$ writeTVar device.dnd (Just dnd)) (const $ pure False)
-      unless started $ error "tried starting drag while during one"
+      unless started . throwIO $ ErrorCall "tried starting drag while during one"
       handSourceOver source
     onServer $ do
       maybe (pure Nothing) readObjRef icon >>= \case

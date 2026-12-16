@@ -90,6 +90,11 @@
     note: "'pass' from Sayland.Internal.Prelude is an alias for 'pure ()'"
     rhs: pass
 
+# The seam is below the Prelude that has pass.
+- ignore:
+    name: "Use 'pass'"
+    within: [Sayland.Internal.Seam]
+
 # Sayland takes threads, exceptions, sockets, fds and the rest of the outside world from Sayland.Internal.Seam, which
 # the dejafu build replaces with a simulation. The demos and the race test driver run in base's IO, so they may import
 # these themselves.

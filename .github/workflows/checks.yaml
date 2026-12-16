@@ -26,8 +26,13 @@ jobs:
             run: nix build .#checks.x86_64-linux.formatting --print-build-logs
           - check: hlint
             run: nix build .#checks.x86_64-linux.hlint --print-build-logs
+          - check: seams
+            run: nix build .#checks.x86_64-linux.seams --print-build-logs
           - check: tests
             run: nix develop .#tests --command cabal test sayland-tests --test-show-details=direct
+            cabal: true
+          - check: races
+            run: nix develop .#races --command cabal test -O2 -f dejafu sayland-races --test-show-details=direct
             cabal: true
     steps:
       - name: Checkout

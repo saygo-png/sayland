@@ -39,15 +39,19 @@ You can use it with `nix develop`.
 You can format the entire project using `treefmt` or `nix fmt`. +
 Lint it using `hlint .`. +
 There also is a githook that formats using `treefmt` and lints using `hlint` on each commit.
-`nix flake check` runs every check: formatting, `hlint` and the tests.
+`nix flake check` runs every check: formatting, `hlint`, that both seams export the same, the tests and the race tests.
 
 Run tests using `cabal test`.
 To run a single test use `cabal run sayland-tests -- -p <test-name>`.
 To see other test options use `cabal run sayland-tests -- --help`
 
-Whenever changing the Cabal file you must regenerate `cabal.nix`.
+The race tests run on a simulated kernel and scheduler, so dejafu can try the ways threads interleave.
+Run them using `cabal test -O2 -f dejafu sayland-races`; optimised, they run a quarter faster.
+A failing race shows the failing interleaving, and each thread's messages in it.
+
+Whenever changing the Cabal file you must regenerate `nix/cabal.nix` and `nix/cabal-dejafu.nix`.
 This is a tradeoff for not doing IFD.
-You can do so with `nix run nixpkgs#cabal2nix -- . > cabal.nix`
+You can do so with `nix run nixpkgs#cabal2nix -- . > nix/cabal.nix` and `nix run nixpkgs#cabal2nix -- --flag=dejafu . > nix/cabal-dejafu.nix`.
 
 To generate docs use `cabal run genHaddocks -- [output directory]` (default `docs-html`). +
 This program builds both libraries into one site with `cabal haddock-project`, fixes links between them,

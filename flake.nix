@@ -35,11 +35,12 @@
     pkgsFor = nixpkgs.lib.genAttrs (import systems) (system: import nixpkgs {inherit system;});
     eachSystem = f: nixpkgs.lib.genAttrs (import systems) (system: f system pkgsFor.${system});
     treefmtFor = eachSystem (_system: pkgs: treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix);
-    # The package built to run its tests.
-    testedFor = eachSystem (system: pkgs:
+    # The package built to run its tests: plain for the tests, or with the dejafu flag for the race tests.
+    testedFor = eachSystem (system: pkgs: dejafu:
       pkgs.callPackage ./nix/package.nix {
         niceHaskell = niceHaskell.outputs.niceHaskell.${system};
         doCheck = true;
+        inherit dejafu;
       });
     # The commit hook. Not a check, as the formatting and hlint checks check the same.
     preCommitFor = eachSystem (system: pkgs:
@@ -49,7 +50,7 @@
         hooks.custom-treefmt = {
           enable = true;
           entry = "${self.formatter.${system}}/bin/treefmt";
-          excludes = ["cabal.nix"];
+          excludes = ["nix/cabal.nix" "nix/cabal-dejafu.nix"];
           require_serial = true;
           package = self.formatter.${system};
         };
@@ -70,15 +71,22 @@
     checks = eachSystem (system: pkgs: let
       # The package, built with its tests run. The check is an empty file that refers to nothing, so having it does not
       # keep the package, and the GHC it refers to.
-      tested = name: package: pkgs.runCommand name {inherit package;} "touch $out";
+      tested = name: dejafu: pkgs.runCommand name {package = testedFor.${system} dejafu;} "touch $out";
     in {
-      tests = tested "tests" testedFor.${system};
+      tests = tested "tests" false;
+      races = tested "races" true;
       hlint = pkgs.runCommand "hlint" {nativeBuildInputs = [pkgs.hlint];} ''
         cd ${./.}
         hlint .
         touch $out
       '';
       formatting = treefmtFor.${system}.config.build.check self;
+      # The seams export the same, but for the last section of the dejafu one.
+      seams = pkgs.runCommand "seams" {} ''
+        exports() { sed -n '/^module/,/^) where/p' "$1" | sed '/-- \* Only here/,$d; /^) where/d; /^$/d'; }
+        diff <(exports ${./seam/io/Sayland/Internal/Seam.hs}) <(exports ${./seam/dejafu/Sayland/Internal/Seam.hs})
+        touch $out
+      '';
     });
 
     formatter = eachSystem (system: _pkgs: treefmtFor.${system}.config.build.wrapper);
@@ -103,7 +111,11 @@
 
       # GHC with the packages the tests need, and cabal, to run them in CI with cabal's incremental builds.
       tests = pkgs.mkShell {
-        inputsFrom = [testedFor.${system}.env];
+        inputsFrom = [(testedFor.${system} false).env];
+        packages = [pkgs.cabal-install];
+      };
+      races = pkgs.mkShell {
+        inputsFrom = [(testedFor.${system} true).env];
         packages = [pkgs.cabal-install];
       };
 

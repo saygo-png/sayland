@@ -15,6 +15,14 @@ description:
 
 extra-source-files: xml-protocols/*.xml
 
+flag dejafu
+  description:
+    Build on seam/dejafu, a simulated kernel and scheduler, and build the race tests on it instead of the demos and the
+    other tests.
+
+  default: False
+  manual: True
+
 common common-options
   build-depends: base >=4.7 && <5
   default-language: GHC2024
@@ -60,24 +68,29 @@ library sayland-wire
   build-depends:
     binary,
     bytestring,
-    directory,
     filepath,
     mtl,
-    stm,
     template-haskell,
     text,
-    unix,
 
-  -- Non-boot libraries.
-  build-depends:
-    network,
-    shared-memory,
+  -- What Sayland asks of the kernel and the scheduler, real or simulated.
+  if flag(dejafu)
+    hs-source-dirs: seam/dejafu
+    build-depends:
+      concurrency,
+      containers,
+      dejafu,
+      exceptions,
+  else
+    hs-source-dirs: seam/io
+    build-depends:
+      directory,
+      network,
+      shared-memory,
+      stm,
+      unix,
 
-  -- seam/io holds the modules a test build can swap: what Sayland asks of the kernel and the scheduler.
-  hs-source-dirs:
-    lib-wire
-    seam/io
-
+  hs-source-dirs: lib-wire
   -- cabal-gild: discover lib-wire seam/io
   exposed-modules:
     Sayland.Internal.Connection
@@ -159,6 +172,9 @@ executable demo-basic-compositor
   import: common-options, executable-options
   hs-source-dirs: demos
   main-is: BasicCompositor.hs
+
+  if flag(dejafu)
+    buildable: False
   build-depends:
     relude,
     sayland,
@@ -167,6 +183,9 @@ executable demo-basic-window
   import: common-options, executable-options
   hs-source-dirs: demos
   main-is: BasicWindow.hs
+
+  if flag(dejafu)
+    buildable: False
   other-modules: DemoUtils
   build-depends:
     bytestring,
@@ -180,6 +199,9 @@ executable demo-wallpaper-daemon
   import: common-options, executable-options
   hs-source-dirs: demos
   main-is: WallpaperDaemon.hs
+
+  if flag(dejafu)
+    buildable: False
   other-modules: DemoUtils
   build-depends:
     bytestring,
@@ -196,6 +218,9 @@ test-suite sayland-tests
   -- The stack grows in chunks (-kc) and the limit is only checked per chunk, so the chunks must be small too.
   -- 16k fits about 400 frames, twice what the tests need.
   ghc-options: "-with-rtsopts=-N -K16k -kc2k -kb256"
+
+  if flag(dejafu)
+    buildable: False
   -- cabal-gild: discover test --exclude=test/Main.hs
   other-modules:
     Both.Protocol.Codegen
@@ -220,3 +245,28 @@ test-suite sayland-tests
     tasty-hunit,
     tasty-quickcheck,
     unix,
+
+test-suite sayland-races
+  import: common-options, executable-options
+  type: exitcode-stdio-1.0
+  main-is: Races.hs
+  hs-source-dirs: test-races
+
+  if !flag(dejafu)
+    buildable: False
+  -- cabal-gild: discover test-races --exclude=test-races/Races.hs
+  other-modules:
+    Harness
+    RaceTest
+    Systematic
+
+  build-depends:
+    bytestring,
+    containers,
+    deepseq,
+    dejafu,
+    mtl,
+    random,
+    sayland,
+    sayland-wire,
+    tasty,
