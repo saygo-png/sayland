@@ -37,7 +37,9 @@ The project provides a Nix dev shell with Haskell tooling. +
 You can use it with `nix develop`.
 
 You can format the entire project using `treefmt` or `nix fmt`. +
-There also is a githook that formats using `treefmt` on each commit.
+Lint it using `hlint .`. +
+There also is a githook that formats using `treefmt` and lints using `hlint` on each commit.
+`nix flake check` runs every check: formatting, `hlint` and the tests.
 
 Run tests using `cabal test`.
 To run a single test use `cabal run sayland-tests -- -p <test-name>`.

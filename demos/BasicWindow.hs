@@ -35,7 +35,7 @@ program = do
   xdg_surface <- newObject xdg_wm_base $ #get_xdg_surface surface.ref
   _xdg_toplevel <- newObject xdg_surface #get_toplevel
 
-  configured <- liftIO newEmptyTMVarIO
+  configured <- newEmptyTMVarIO
   addObjectHandler xdg_surface #configure $ \_serial ->
     atomically $ writeTMVar configured ()
   sendMsg surface #commit

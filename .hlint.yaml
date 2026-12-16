@@ -58,6 +58,11 @@
     note: "'readTVarIO' from Sayland.Internal.Prelude is already lifted"
     rhs: readTVarIO x
 - warn:
+    lhs: "liftIO newEmptyTMVarIO"
+    name: "'liftIO' is not needed"
+    note: "'newEmptyTMVarIO' from Sayland.Internal.Prelude is already lifted"
+    rhs: newEmptyTMVarIO
+- warn:
     lhs: "liftIO (newTVarIO x)"
     name: "'liftIO' is not needed"
     note: "'newTVarIO' from Sayland.Internal.Prelude is already lifted"
@@ -153,4 +158,3 @@
   - "-XTypeApplications"
   - "-XTypeOperators"
   - "-XTypeSynonymInstances"
-  - "-XImplicitStagePersistence"

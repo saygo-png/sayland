@@ -1,0 +1,80 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: formatting
+            run: nix build .#checks.x86_64-linux.formatting --print-build-logs
+          - check: hlint
+            run: nix build .#checks.x86_64-linux.hlint --print-build-logs
+          - check: tests
+            run: nix develop .#tests --command cabal test sayland-tests --test-show-details=direct
+            cabal: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - uses: nixbuild/nix-quick-install-action@v36
+
+      # A check that passed before with the same derivation, so with the same files and dependencies, is skipped.
+      - name: Find the check's derivation
+        id: drv
+        run: echo "name=$(basename "$(nix eval --raw .#checks.x86_64-linux.${{ matrix.check }}.drvPath)" .drv)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a pass
+        id: passed
+        uses: actions/cache/restore@v6
+        with:
+          path: passed
+          key: passed-${{ steps.drv.outputs.name }}
+          lookup-only: true
+
+      - name: Restore the cabal build
+        if: matrix.cabal && steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: dist-newstyle
+          key: dist-${{ matrix.check }}-${{ github.sha }}
+          restore-keys: dist-${{ matrix.check }}-
+
+      - name: Check
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: ${{ matrix.run }}
+
+      # Saved even when the check fails, so its next run builds only what changed since.
+      - name: Save the cabal build
+        if: always() && matrix.cabal && steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: dist-newstyle
+          key: dist-${{ matrix.check }}-${{ github.sha }}
+
+      - name: Record the pass
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: mkdir passed && touch passed/${{ steps.drv.outputs.name }}
+
+      - name: Save the pass
+        if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: passed
+          key: passed-${{ steps.drv.outputs.name }}

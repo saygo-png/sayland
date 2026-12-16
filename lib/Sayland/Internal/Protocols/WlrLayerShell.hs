@@ -92,7 +92,7 @@ instance Object ZwlrLayerShellV1 where
     when (committed || attached)
       $ protocolViolation Unrecoverable msg shell Enum_zwlr_layer_shell_v1_error_already_constructed [wl|get_layer_surface: wl_surface has a buffer|]
     layerState <- newTVarIO $ initialLayerState layer
-    pending <- atomically newEmptyTMVar
+    pending <- newEmptyTMVarIO
     acked <- newTVarIO Nothing
     layerSurface <- registerObject msg layerSurfaceId $ \ref -> ZwlrLayerSurfaceV1{ref, surface, output, namespace, layerState, pending, acked}
     atomicWriteIORef surfaceObj.role $ SurfaceRole layerSurface

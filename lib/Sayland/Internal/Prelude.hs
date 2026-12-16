@@ -15,7 +15,7 @@ module Sayland.Internal.Prelude (
 -- addMVarFinalizer has no documentation in base, and nothing here uses it.
 import Control.Concurrent.MVar hiding (addMVarFinalizer, newEmptyMVar, newMVar, putMVar, takeMVar, tryTakeMVar)
 import Control.Concurrent.MVar qualified as CCM
-import Control.Concurrent.STM hiding (atomically, newTVarIO, readTVarIO)
+import Control.Concurrent.STM hiding (atomically, newEmptyTMVarIO, newTVarIO, readTVarIO)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (Exception)
 import Control.Exception qualified as CE
@@ -68,6 +68,12 @@ newTVarIO :: (MonadIO m) => a -> m (TVar a)
 newTVarIO = liftIO . STM.newTVarIO
 {-# INLINE newTVarIO #-}
 {-# SPECIALIZE newTVarIO :: a -> IO (TVar a) #-}
+
+-- | Lifted `newEmptyTMVarIO`
+newEmptyTMVarIO :: (MonadIO m) => m (TMVar a)
+newEmptyTMVarIO = liftIO STM.newEmptyTMVarIO
+{-# INLINE newEmptyTMVarIO #-}
+{-# SPECIALIZE newEmptyTMVarIO :: IO (TMVar a) #-}
 
 -- | Lifted `readTVarIO`
 readTVarIO :: (MonadIO m) => TVar a -> m a
