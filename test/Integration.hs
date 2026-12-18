@@ -228,7 +228,7 @@ readsFormatTable = withSession $ \s -> withSharedMemory (formatTable formats) $ 
   received <- readIORef feedback.feedbackState
   liftIO $ received.formatTable @?= formats
   where
-    formats = [(0x34325241, 0), (0x34325258, 0x00ff_ffff_ffff_ffff)]
+    formats :: [(Word32, Word64)] = [(0x34325241, 0), (0x34325258, 0x00ff_ffff_ffff_ffff)]
 
 -- | The compositor sends a format table to a feedback object the client has destroyed, then one to a live one, as it
 -- would if it had not read the destroy yet. The live one must get its own table, not the destroyed one's.
