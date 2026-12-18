@@ -124,11 +124,11 @@
         - System.Mem.**
         - System.Posix.**
         - System.Timeout
-      within: [Sayland.Internal.Seam, Main, DemoUtils, RaceTest]
+      within: [Sayland.Internal.Seam, Main, DemoUtils, Integration, RaceTest]
       message: "Import it from Sayland.Internal.Seam"
 - functions:
     - name: [Data.ByteString.hPut]
-      within: [Sayland.Internal.Seam, Main, DemoUtils]
+      within: [Sayland.Internal.Seam, Main, DemoUtils, Integration]
       message: "Import it from Sayland.Internal.Seam"
 
 - arguments:
